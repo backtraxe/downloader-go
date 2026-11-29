@@ -29,6 +29,7 @@ var siteHosts = []struct {
 	{"youtube", []string{"youtube.com", "youtu.be"}},
 	{"instagram", []string{"instagram.com", "instagr.am"}},
 	{"twitter", []string{"twitter.com", "x.com", "t.co"}},
+	{"coolapk.com", []string{"coolapk.com", "www.coolapk.com", "image.coolapk.com"}},
 }
 
 // Detect 解析链接并返回小写站点名。

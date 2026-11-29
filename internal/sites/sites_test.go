@@ -18,6 +18,8 @@ func TestDetect(t *testing.T) {
 		"https://instagr.am/x":                  "instagram",
 		"https://t.co/x":                        "twitter",
 		"https://x.com/a":                       "twitter",
+		"https://www.coolapk.com/feed/75337396": "coolapk.com",
+		"https://coolapk.com/feed/75337396":     "coolapk.com",
 		"https://netflix.com/a":                 "netflix.com",
 		"https://next.com/a":                    "next.com",
 		"https://dropbox.com/a":                 "dropbox.com",
