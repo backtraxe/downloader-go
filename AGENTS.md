@@ -21,7 +21,8 @@ internal/termuxenv     Termux CA 证书与 ZONEINFO 环境初始化
 internal/timezone      日志时区与 DOWNLOADER_TZ 配置
 internal/backend/xhs       小红书解析与下载
 internal/backend/douyin    抖音图文/视频解析与下载
-internal/backend/generic   通用网页抓取
+internal/backend/generic   通用网页抓取（支持注入额外媒体候选）
+internal/backend/coolapk    酷安图文与实况图解析与下载
 internal/backend/ytdlp     yt-dlp 探测与下载
 internal/douyinsign    a_bogus / SM3 / web signature 移植（Apache-2.0）
 internal/dispatch      路由
@@ -35,6 +36,7 @@ internal/tgapi         Telegram Bot API multipart 客户端
 cmd/downloader
   → dispatch.Dispatcher       按站点路由，并为每个链接开启 [rXXXXXXX] 日志作用域
       ├─ xhs / douyin         Cookie 必需；抖音短链先展开再分流图文/视频
+      ├─ coolapk              酷安：复用通用抓取，实况视频经 App API 注入候选
       ├─ ytdlp                bilibili / youtube / instagram / twitter
       └─ generic              其余网页
   → result.Result{Status, Message, Posts}   所有后端统一返回
@@ -114,6 +116,9 @@ gh release view v0.1.1 --json tagName,isDraft,isPrerelease,assets
   指纹或 UA 时需同步检查 `internal/douyinsign`。
 - 经 `Options.Proxy` 的 HTTPS 走标准库 TLS + HTTP/1.1，不套用 utls 指纹
   （Go 的 `DialTLSContext` 对代理 CONNECT 隧道不生效）。
+- 酷安 App API 是一个例外：同一 Chrome120 客户端，但请求显式携带 Dalvik
+  App UA 与 `X-App-Token` 等专用头（`internal/backend/coolapk`），模拟的是
+  安卓客户端而非浏览器。
 
 ## 关键约束
 

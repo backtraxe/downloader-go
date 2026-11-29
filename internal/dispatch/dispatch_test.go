@@ -90,6 +90,24 @@ func TestDispatchXHSLoadsCookieAsAnonymousHeaderAndPropagatesForce(t *testing.T)
 	}
 }
 
+func TestDispatchCoolapkRoutesToCoolapkHandler(t *testing.T) {
+	var gotURL string
+	var gotForce bool
+	d := &Dispatcher{DataDir: t.TempDir(), Handlers: Handlers{
+		Coolapk: func(_ context.Context, url string, force bool) result.Result {
+			gotURL, gotForce = url, force
+			return result.Result{Status: result.Downloaded}
+		},
+	}}
+	const raw = "https://www.coolapk.com/feed/75337396"
+	if got := d.Dispatch(context.Background(), raw, true); got.Status != result.Downloaded {
+		t.Fatalf("%+v", got)
+	}
+	if gotURL != raw || !gotForce {
+		t.Fatalf("url=%q force=%v", gotURL, gotForce)
+	}
+}
+
 func TestDispatchDouyinNoteAndVideo(t *testing.T) {
 	dir := t.TempDir()
 	writeCookie(t, dir, "douyin", "UIFID=u; ttwid=t")
@@ -307,6 +325,7 @@ func TestDispatchNilHandlersFailBeforeCookieCheck(t *testing.T) {
 		{"douyin-note", "https://www.douyin.com/note/123", "抖音图文后端尚未接入"},
 		{"douyin-video", "https://www.douyin.com/video/456", "抖音视频后端尚未接入"},
 		{"ytdlp", "https://youtu.be/x", "yt-dlp后端尚未接入"},
+		{"coolapk", "https://www.coolapk.com/feed/75337396", "酷安后端尚未接入"},
 		{"generic", "https://example.com/page", "通用网页后端尚未接入"},
 	}
 	for _, tc := range cases {

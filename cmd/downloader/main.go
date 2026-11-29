@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/backtraxe/downloader-go/internal/backend/coolapk"
 	"github.com/backtraxe/downloader-go/internal/backend/douyin"
 	"github.com/backtraxe/downloader-go/internal/backend/generic"
 	"github.com/backtraxe/downloader-go/internal/backend/xhs"
@@ -86,6 +87,9 @@ func defaultDependencies(dataDir string) dependencies {
 	douyinDownloader := &douyin.Downloader{HTTP: secure, DataDir: dataDir}
 	// 小红书与抖音共用同一 Chrome133 客户端（页面与媒体请求）。
 	xhsDownloader := &xhs.Downloader{HTTP: secure, DataDir: dataDir}
+	// 酷安复用通用抓取链路（Chrome120，与页面 UA 指纹一致），实况视频
+	// 由后端经 App API 单独解析后注入候选。
+	coolapkDownloader := coolapk.New(dataDir, genericClient)
 	d := &dispatch.Dispatcher{
 		HTTP:    secure,
 		DataDir: dataDir,
@@ -94,6 +98,7 @@ func defaultDependencies(dataDir string) dependencies {
 			DouyinNote:  douyinDownloader.DownloadNote,
 			DouyinVideo: douyinDownloader.DownloadVideo,
 			YTDLP:       ytdlp.New(dataDir).Download,
+			Coolapk:     coolapkDownloader.Download,
 			Generic:     (&generic.Downloader{HTTP: genericClient, DataDir: dataDir}).Download,
 		},
 	}

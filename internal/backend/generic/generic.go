@@ -44,10 +44,15 @@ const (
 	maxPageBytes = 16 << 20
 )
 
-// Downloader 是通用网页后端的配置与入口。
+// CandidateResolver returns extra media candidates for one downloaded page.
+type CandidateResolver func(ctx context.Context, doc *goquery.Document, rawURL string) []Candidate
+
+// Downloader is the generic web media backend.
 type Downloader struct {
 	HTTP    *httpclient.Client
 	DataDir string
+	// Resolve lets callers inject extra candidates after the DOM pass.
+	Resolve CandidateResolver
 }
 
 // Download 请求网页、解析媒体候选并并发下载，返回统一的 result.Result。
@@ -104,7 +109,7 @@ func (d *Downloader) Download(ctx context.Context, rawURL string, force bool) re
 	}
 
 	// 装饰资源在编号前剔除：序号必须连续，不能先按 DOM 顺序编号再过滤。
-	candidates := ExtractCandidates(doc, rawURL)
+	candidates := d.collectCandidates(ctx, doc, rawURL, site)
 	kept := make([]Candidate, 0, len(candidates))
 	filtered := 0
 	for _, candidate := range candidates {
@@ -130,6 +135,17 @@ func (d *Downloader) Download(ctx context.Context, rawURL string, force bool) re
 		Files:  files,
 	}}
 	return res
+}
+
+// collectCandidates 组合候选三段管线：DOM 提取 → 外部候选注入 → 酷安
+// 压缩图升级。集中成函数是为了让组合可被单测钉住：升级调用点一旦被删，
+// 仅有的 URL 映射测试仍会全绿，酷安用户会静默拿到压缩图。
+func (d *Downloader) collectCandidates(ctx context.Context, doc *goquery.Document, rawURL, site string) []Candidate {
+	candidates := ExtractCandidates(doc, rawURL)
+	if d.Resolve != nil {
+		candidates = append(candidates, d.Resolve(ctx, doc, rawURL)...)
+	}
+	return UpgradeCoolapkCandidates(candidates, site)
 }
 
 // outcome 是单个候选的下载结论。
@@ -222,7 +238,14 @@ func (d *Downloader) downloadOne(
 	force bool,
 	header http.Header,
 ) (outcome, string) {
-	target := filepath.Join(dir, fmt.Sprintf("%03d.jpg", number))
+	// 占位扩展名必须跟随候选的媒体种类：实况视频等 mp4 候选要用视频
+	// 序号落盘——001.jpg 与 001.mp4 是两种产物，ExistingByStem 只认同类。
+	// 固定 .jpg 占位会让视频永远算“未下载”，重跑时以 <stem>_1.mp4 堆积。
+	ext := candidate.Kind
+	if len(ext) < 2 || ext[0] != '.' {
+		ext = ".jpg"
+	}
+	target := filepath.Join(dir, fmt.Sprintf("%03d%s", number, ext))
 	marker := filepath.Join(dir, fmt.Sprintf(".%03d.skip", number))
 
 	if !force {
