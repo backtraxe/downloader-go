@@ -174,10 +174,8 @@ func (d *Dispatcher) loadCookie(site, label string) (string, result.Result, bool
 		}, false
 	}
 	header := cookies.ToHeader(cookie)
-	if site == "xiaohongshu" {
-		// 防止手工导入的登录态被用于页面请求，降低全账号下线风险。
-		header = cookies.StripXiaohongshuLogin(header)
-	}
+	// 小红书已把笔记内容置于登录墙后：完整 Cookie（含 web_session 登录态）
+	// 原样转交后端；用户应在文档指引下使用小号 Cookie 控制账号风险。
 	return header, result.Result{}, true
 }
 
