@@ -54,8 +54,9 @@ func TestRoutesAndCookieGate(t *testing.T) {
 	}
 }
 
-func TestDispatchXHSLoadsCookieConvertsHeaderAndPropagatesForce(t *testing.T) {
+func TestDispatchXHSLoadsCookieAsAnonymousHeaderAndPropagatesForce(t *testing.T) {
 	dir := t.TempDir()
+	// 即使用户手工导入了登录态，分发层也必须只把 webId/a1 交给后端。
 	writeCookie(t, dir, "xiaohongshu", "a1=abc; webId=web; web_session=sess")
 
 	var gotURL, gotCookie string
@@ -75,8 +76,11 @@ func TestDispatchXHSLoadsCookieConvertsHeaderAndPropagatesForce(t *testing.T) {
 	if gotURL != raw {
 		t.Fatalf("url=%q", gotURL)
 	}
-	if gotCookie != "a1=abc; webId=web; web_session=sess" {
+	if gotCookie != "a1=abc; webId=web" {
 		t.Fatalf("cookie=%q", gotCookie)
+	}
+	if strings.Contains(gotCookie, "web_session") {
+		t.Fatalf("web_session must be stripped before use: %q", gotCookie)
 	}
 	if !gotForce {
 		t.Fatal("force not propagated")

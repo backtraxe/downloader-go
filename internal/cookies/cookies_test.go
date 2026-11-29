@@ -61,6 +61,28 @@ func TestJSONArrays(t *testing.T) {
 	}
 }
 
+func TestImportXiaohongshuStripsWebSessionFromHeader(t *testing.T) {
+	dir := t.TempDir()
+	a1 := strings.Repeat("a", xhsA1MinLen)
+	raw := "Cookie: a1=" + a1 + "; webId=web; web_session=sess"
+
+	path, err := Import(dir, "xiaohongshu", strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "a1="+a1) || !strings.Contains(content, "webId=web") {
+		t.Fatalf("anonymous cookie parts missing: %s", content)
+	}
+	if strings.Contains(content, "web_session=") {
+		t.Fatalf("web_session must be stripped on import: %s", content)
+	}
+}
+
 func TestImportPerSiteFormat(t *testing.T) {
 	dir := t.TempDir()
 	p, err := Import(dir, "bilibili", strings.NewReader("Cookie: SESSDATA=abc"))
@@ -92,6 +114,7 @@ func TestImportXiaohongshuAcceptsRednote(t *testing.T) {
 	dir := t.TempDir()
 	raw := `[
 		{"name":"a1","value":"abc","domain":".xiaohongshu.com"},
+		{"name":"webId","value":"web","domain":".rednote.com"},
 		{"name":"web_session","value":"ws","domain":".rednote.com"},
 		{"name":"third","value":"x","domain":".evil.com"}
 	]`
@@ -104,8 +127,11 @@ func TestImportXiaohongshuAcceptsRednote(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := string(data)
-	if !strings.Contains(content, "a1=abc") || !strings.Contains(content, "web_session=ws") {
-		t.Fatalf("missing accepted cookies: %s", content)
+	if !strings.Contains(content, "a1=abc") || !strings.Contains(content, "webId=web") {
+		t.Fatalf("missing anonymous cookies: %s", content)
+	}
+	if strings.Contains(content, "web_session=") {
+		t.Fatalf("web_session must be stripped on import: %s", content)
 	}
 	if strings.Contains(content, "third=") {
 		t.Fatalf("third-party cookie kept: %s", content)
@@ -307,7 +333,15 @@ func TestImport(t *testing.T) {
 
 func TestCheckXiaohongshu(t *testing.T) {
 	a1 := strings.Repeat("a", xhsA1MinLen)
-	if issues := Check("a1="+a1+"; webId=w", "xiaohongshu"); len(issues) != 0 {
+
+	// webId 是匿名访问小红书所必需的键；即使遗留 Cookie 里有
+	// web_session，也不能用它顶替 webId。
+	complete := "a1=" + a1 + "; webId=web; web_session=sess"
+	if issues := Check(complete, "xiaohongshu"); len(issues) != 0 {
+		t.Fatalf("legacy web_session should be ignored, got %+v", issues)
+	}
+
+	if issues := Check("a1="+a1+"; webId=web", "xiaohongshu"); len(issues) != 0 {
 		t.Fatalf("complete cookie reported: %+v", issues)
 	}
 
@@ -322,15 +356,16 @@ func TestCheckXiaohongshu(t *testing.T) {
 		t.Fatalf("short a1 issues = %+v", issues)
 	}
 
-	// 空值 webId 不能顶替 web_session。
-	issues = Check("a1="+a1+"; webId=", "xiaohongshu")
-	if len(issues) != 1 || issues[0].Key != "webId/web_session" {
-		t.Fatalf("empty webId issues = %+v", issues)
+	// 缺 webId 时即使有 web_session 也必须报缺口。
+	issues = Check("a1="+a1+"; web_session=s", "xiaohongshu")
+	if len(issues) != 1 || issues[0].Key != "webId" {
+		t.Fatalf("webId should be required, got %+v", issues)
 	}
 
-	issues = Check("a1="+a1, "xiaohongshu")
-	if len(issues) != 1 || issues[0].Key != "webId/web_session" || !issues[0].Missing {
-		t.Fatalf("issues = %+v", issues)
+	// 空值 webId 同样算缺口。
+	issues = Check("a1="+a1+"; webId=", "xiaohongshu")
+	if len(issues) != 1 || issues[0].Key != "webId" {
+		t.Fatalf("empty webId issues = %+v", issues)
 	}
 
 	if issues := Check("", "xiaohongshu"); len(issues) != 2 {
@@ -338,7 +373,7 @@ func TestCheckXiaohongshu(t *testing.T) {
 	}
 
 	// 长度恰好 30 位视为足量；29 位算缺口。
-	if issues := Check("a1="+a1[:xhsA1MinLen-1]+"; web_session=s", "xiaohongshu"); len(issues) != 1 || issues[0].Key != "a1" {
+	if issues := Check("a1="+a1[:xhsA1MinLen-1]+"; webId=x", "xiaohongshu"); len(issues) != 1 || issues[0].Key != "a1" {
 		t.Fatalf("29-char a1 issues = %+v", issues)
 	}
 }

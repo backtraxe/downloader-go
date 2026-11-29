@@ -166,7 +166,12 @@ func (d *Dispatcher) loadCookie(site, label string) (string, result.Result, bool
 			Message: fmt.Sprintf("读取%s Cookie 失败：%v", label, err),
 		}, false
 	}
-	return cookies.ToHeader(cookie), result.Result{}, true
+	header := cookies.ToHeader(cookie)
+	if site == "xiaohongshu" {
+		// 防止手工导入的登录态被用于页面请求，降低全账号下线风险。
+		header = cookies.StripXiaohongshuLogin(header)
+	}
+	return header, result.Result{}, true
 }
 
 // notWired 生成后端尚未接入的统一失败结果。
