@@ -22,7 +22,8 @@ const (
 // newToken returns a coolapk App token and the device ID bound to it.
 //
 // The API accepts the classic token algorithm:
-//   token = md5(base64("token://com.coolapk.market/<secret>?<md5(ts)>$<device>&com.coolapk.market")) + device + "0x" + hex(ts)
+//
+//	token = md5(base64("token://com.coolapk.market/<secret>?<md5(ts)>$<device>&com.coolapk.market")) + device + "0x" + hex(ts)
 func newToken() (token string, device string) {
 	device = newDeviceID()
 	ts := time.Now().Unix()
