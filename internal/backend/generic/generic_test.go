@@ -107,6 +107,36 @@ func TestExtractDOMAuthor(t *testing.T) {
 	}
 }
 
+func TestDownloadInvokesCandidateResolver(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/feed", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<html><head><title>标题</title></head><body><img src="/image.png"></body></html>`)
+	})
+	mux.HandleFunc("/image.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes(t, 400, 400))
+	})
+	mux.HandleFunc("/video.mp4", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write([]byte("video"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	d := &Downloader{
+		HTTP:    httpclient.New(httpclient.Options{Profile: httpclient.Chrome133}),
+		DataDir: t.TempDir(),
+		Resolve: func(ctx context.Context, doc *goquery.Document, rawURL string) []Candidate {
+			return []Candidate{{URL: srv.URL + "/video.mp4", Kind: ".mp4"}}
+		},
+	}
+	res := d.Download(context.Background(), srv.URL+"/feed", false)
+	if res.Status != result.Downloaded || len(res.Posts) != 1 || len(res.Posts[0].Files) != 2 {
+		t.Fatalf("invalid result: %+v", res)
+	}
+}
+
 func TestDownloadUsesEmbeddedAuthor(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/read.php", func(w http.ResponseWriter, r *http.Request) {
@@ -321,6 +351,38 @@ func TestExtractCandidatesFromTestdata(t *testing.T) {
 	rawTitle := doc.Find("title").First().Text()
 	if author := ExtractAuthor(strings.TrimSpace(rawTitle), "example.com"); author != "摄影师甲" {
 		t.Fatalf("author=%q", author)
+	}
+}
+
+func TestUpgradeCoolapkCandidates(t *testing.T) {
+	in := []Candidate{
+		{URL: "https://image.coolapk.com/feed/2026/x-livepic@100x200.jpg.m.jpg", Kind: ".jpg"},
+		{URL: "https://image.coolapk.com/feed/2026/x-livepic@100x200.jpg", Kind: ".jpg"},
+		{URL: "https://image.coolapk.com/feed/2026/y.jpg.m.jpg?v=1", Kind: ".jpg"},
+		{URL: "https://cdn.example.com/a.jpg.m.jpg", Kind: ".jpg"},
+	}
+	got := UpgradeCoolapkCandidates(in, "coolapk.com")
+	want := []string{
+		"https://image.coolapk.com/feed/2026/x-livepic@100x200.jpg",
+		"https://image.coolapk.com/feed/2026/y.jpg?v=1",
+		"https://cdn.example.com/a.jpg.m.jpg",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len=%d candidates=%+v want=%v", len(got), got, want)
+	}
+	for i := range want {
+		if got[i].URL != want[i] {
+			t.Fatalf("candidate %d: got %q want %q", i, got[i].URL, want[i])
+		}
+	}
+	if other := UpgradeCoolapkCandidates(in, "other.com"); len(other) != len(in) {
+		t.Fatalf("non-coolapk site should not remove duplicates: %+v", other)
+	} else {
+		for i := range in {
+			if other[i].URL != in[i].URL {
+				t.Fatalf("non-coolapk site altered candidate %d: got %q want %q", i, other[i].URL, in[i].URL)
+			}
+		}
 	}
 }
 

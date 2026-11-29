@@ -44,10 +44,15 @@ const (
 	maxPageBytes = 16 << 20
 )
 
-// Downloader 是通用网页后端的配置与入口。
+// CandidateResolver returns extra media candidates for one downloaded page.
+type CandidateResolver func(ctx context.Context, doc *goquery.Document, rawURL string) []Candidate
+
+// Downloader is the generic web media backend.
 type Downloader struct {
 	HTTP    *httpclient.Client
 	DataDir string
+	// Resolve lets callers inject extra candidates after the DOM pass.
+	Resolve CandidateResolver
 }
 
 // Download 请求网页、解析媒体候选并并发下载，返回统一的 result.Result。
@@ -105,6 +110,10 @@ func (d *Downloader) Download(ctx context.Context, rawURL string, force bool) re
 
 	// 装饰资源在编号前剔除：序号必须连续，不能先按 DOM 顺序编号再过滤。
 	candidates := ExtractCandidates(doc, rawURL)
+	if d.Resolve != nil {
+		candidates = append(candidates, d.Resolve(ctx, doc, rawURL)...)
+	}
+	candidates = UpgradeCoolapkCandidates(candidates, site)
 	kept := make([]Candidate, 0, len(candidates))
 	filtered := 0
 	for _, candidate := range candidates {
