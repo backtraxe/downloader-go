@@ -386,6 +386,30 @@ func TestUpgradeCoolapkCandidates(t *testing.T) {
 	}
 }
 
+func TestCollectCandidatesCombinesDOMResolveAndUpgrade(t *testing.T) {
+	// 组合本身要被单测钉住：UpgradeCoolapkCandidates 的调用点一旦被删，
+	// 只有映射测试仍会全绿，酷安用户会静默拿到 .m.jpg 压缩图。
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(
+		`<html><body><img src="https://image.coolapk.com/feed/2026/a-livepic.jpg.m.jpg"></body></html>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Downloader{Resolve: func(context.Context, *goquery.Document, string) []Candidate {
+		return []Candidate{{URL: "https://media.example/v.mp4", Kind: ".mp4"}}
+	}}
+
+	candidates := d.collectCandidates(context.Background(), doc, "https://www.coolapk.com/feed/75337396", "coolapk.com")
+	if len(candidates) != 2 {
+		t.Fatalf("got %d candidates, want 2: %+v", len(candidates), candidates)
+	}
+	if candidates[0].URL != "https://image.coolapk.com/feed/2026/a-livepic.jpg" {
+		t.Fatalf("still not upgraded: %+v", candidates[0])
+	}
+	if candidates[1].URL != "https://media.example/v.mp4" {
+		t.Fatalf("resolver candidate altered: %+v", candidates[1])
+	}
+}
+
 func TestDownloadFiltersDecorativeAndWritesNumbered(t *testing.T) {
 	big := pngBytes(t, 400, 400)
 	logo := pngBytes(t, 10, 10)

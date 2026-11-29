@@ -74,18 +74,23 @@ func (d *Downloader) resolveLivePhoto(ctx context.Context, doc *goquery.Document
 	return candidates
 }
 
-// cleanCoverURL strips the page-only compression suffix from a live-photo
-// cover URL and returns the original App cover URL expected by showVideo.
+// cleanCoverURL strips the page-only compression marker (`.m.jpg`, `.s.jpg`,
+// `.thumbnail.jpg`) from a live-photo cover URL and returns the original App
+// cover URL expected by showVideo. 剥离后已带扩展名的路径不再二次拼接，
+// 否则 `.s.jpg` 这类形态会得到 `.jpg.jpg` 的无效 picUrl。
 func cleanCoverURL(cover string) string {
 	u, err := url.Parse(cover)
 	if err != nil {
 		return cover
 	}
-	for _, suffix := range []string{".jpg.m.jpg", ".m.jpg", ".s.jpg", ".thumbnail.jpg"} {
+	for _, suffix := range []string{".m.jpg", ".s.jpg", ".thumbnail.jpg"} {
 		if strings.HasSuffix(u.Path, suffix) {
-			u.Path = strings.TrimSuffix(u.Path, suffix) + ".jpg"
-			return u.String()
+			u.Path = strings.TrimSuffix(u.Path, suffix)
+			break
 		}
 	}
-	return cover
+	if !strings.Contains(u.Path, ".") {
+		u.Path += ".jpg"
+	}
+	return u.String()
 }

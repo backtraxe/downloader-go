@@ -13,10 +13,18 @@ import (
 )
 
 func TestCleanCoverURL(t *testing.T) {
-	got := cleanCoverURL("https://image.coolapk.com/feed/2026/a-livepic@2370x3499.jpg.m.jpg")
-	want := "https://image.coolapk.com/feed/2026/a-livepic@2370x3499.jpg"
-	if got != want {
-		t.Fatalf("got %q want %q", got, want)
+	cases := []struct{ in, want string }{
+		{"https://image.coolapk.com/feed/2026/a-livepic@2370x3499.jpg.m.jpg", "https://image.coolapk.com/feed/2026/a-livepic@2370x3499.jpg"},
+		{"https://image.coolapk.com/feed/2026/b-livepic@100x200.jpg.s.jpg", "https://image.coolapk.com/feed/2026/b-livepic@100x200.jpg"},
+		{"https://image.coolapk.com/feed/2026/c-livepic.jpg.thumbnail.jpg", "https://image.coolapk.com/feed/2026/c-livepic.jpg"},
+		// 无扩展的裸 .m.jpg 也补出规范封面。
+		{"https://image.coolapk.com/feed/2026/d-livepic.m.jpg", "https://image.coolapk.com/feed/2026/d-livepic.jpg"},
+		{"https://image.coolapk.com/feed/2026/e-livepic.jpg", "https://image.coolapk.com/feed/2026/e-livepic.jpg"},
+	}
+	for _, tc := range cases {
+		if got := cleanCoverURL(tc.in); got != tc.want {
+			t.Errorf("cleanCoverURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 
