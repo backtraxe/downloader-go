@@ -42,6 +42,7 @@ type Handlers struct {
 	DouyinNote  func(ctx context.Context, url, cookie string, force bool) result.Result
 	DouyinVideo func(ctx context.Context, url, cookie string, force bool) result.Result
 	YTDLP       func(ctx context.Context, url string, force bool) result.Result
+	Coolapk     func(ctx context.Context, url string, force bool) result.Result
 	Generic     func(ctx context.Context, url string, force bool) result.Result
 }
 
@@ -115,6 +116,12 @@ func (d *Dispatcher) dispatchSite(ctx context.Context, site, rawURL string, forc
 		// 非图文/视频页（含短链展开失败）：与 Python 版一致交给 yt-dlp，
 		// 沿用已经展开的 URL，避免重复请求短链服务。
 		return d.ytdlpResolved(ctx, resolved, force)
+
+	case "coolapk.com":
+		if d.Handlers.Coolapk == nil {
+			return notWired("酷安")
+		}
+		return d.Handlers.Coolapk(ctx, rawURL, force)
 
 	case "bilibili", "youtube", "instagram", "twitter":
 		return d.ytdlp(ctx, rawURL, force)
