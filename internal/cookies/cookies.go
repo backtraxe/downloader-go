@@ -54,9 +54,6 @@ const (
 // 国际版域名，与 xiaohongshu.com 同引擎、同 Cookie。
 var xhsCookieDomains = []string{"xiaohongshu.com", "rednote.com"}
 
-// xhsLoginCookieName 是登录态键名；导入和运行时都会把它从 Cookie 里剔除。
-const xhsLoginCookieName = "web_session"
-
 // netscapeSites 是 cookies 文件需写成 Netscape 格式的站点及其 cookie 域；
 // yt-dlp 只认 Netscape 文件，其余站点写请求头。
 var netscapeSites = map[string]string{
@@ -293,8 +290,8 @@ type Issue struct {
 //
 // 只检查键名与值是否非空，不打印、不回显值。空值视为缺失。抖音要求
 // UIFID/UIFID_TEMP 与 ttwid/sessionid 两组门禁至少其一非空；小红书要求
-// a1 非空且长度 >=30，并必须有匿名键 webId。即使文件中仍残留
-// web_session，也不能用它顶替 webId。
+// a1 非空且长度 >=30、设备键 webId 非空，且必须有登录态 web_session——
+// 小红书已把笔记内容置于登录墙后，纯设备态会被 302 到 /login。
 func Check(text, site string) []Issue {
 	pairs, _, err := ParseMap(text)
 	if err != nil {
@@ -331,7 +328,14 @@ func Check(text, site string) []Issue {
 		if strings.TrimSpace(pairs["webId"]) == "" {
 			issues = append(issues, Issue{
 				Key:     "webId",
-				Message: "缺少 webId，无法使用匿名小红书 Cookie，请重新导出无登录 Cookie。",
+				Message: "缺少 webId 设备键，请从登录小红书的浏览器重新导出完整 Cookie。",
+				Missing: true,
+			})
+		}
+		if strings.TrimSpace(pairs["web_session"]) == "" {
+			issues = append(issues, Issue{
+				Key:     "web_session",
+				Message: "缺少 web_session 登录态，小红书笔记内容在登录墙后，请用已登录的浏览器（建议小号）重新导出 Cookie。",
 				Missing: true,
 			})
 		}
@@ -447,31 +451,21 @@ func headerContent(text string, format Format) string {
 	return headerFromMap(pairs)
 }
 
-// StripXiaohongshuLogin 剔除小红书登录态键，只在匿名 Cookie 上工作。
-func StripXiaohongshuLogin(text string) string {
-	pairs, _, err := ParseMap(text)
-	if err != nil {
-		return strings.TrimSpace(text)
-	}
-	delete(pairs, xhsLoginCookieName)
-	return headerFromMap(pairs)
-}
-
 // xiaohongshuContent 生成小红书 cookies 文件内容：请求头格式，JSON 数组按
-// 站点域过滤第三方 cookie（对象映射形态没有域信息，全部保留），并始终剔除
-// web_session 登录态键。
+// 站点域过滤第三方 cookie（对象映射形态没有域信息，全部保留）。小红书已把
+// 笔记内容置于登录墙后，web_session 登录态是下载所必需的，原样保留。
 func xiaohongshuContent(text string, format Format) string {
 	if format != JSONCookies {
-		return StripXiaohongshuLogin(headerContent(text, format))
+		return headerContent(text, format)
 	}
 	pairs, entries, ok := parseJSON(text)
 	if !ok {
 		return ""
 	}
 	if entries != nil {
-		return StripXiaohongshuLogin(headerFromEntries(entries, xhsCookieDomains))
+		return headerFromEntries(entries, xhsCookieDomains)
 	}
-	return StripXiaohongshuLogin(headerFromMap(pairs))
+	return headerFromMap(pairs)
 }
 
 // netscapeContent 生成 Netscape 文件内容。输入已是 Netscape 时原样保留，

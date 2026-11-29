@@ -142,9 +142,10 @@ bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成
 请求笔记本页面时携带 Cookie，下载图片/视频直链时不携带 Cookie，用于降低
 触发风控的概率。
 
-小红书 Cookie 只保留匿名字段：导入时会剔除 `web_session`，运行时也不会
-把残留的 `web_session` 带入页面请求；`cookie check` 因此要求必须有
-`webId`。
+小红书已把无登录态的笔记内容访问置于登录墙后（设备 Cookie 会被 302 到
+`/login`），因此 Cookie 必须来自**已登录的浏览器**并保留 `web_session`：
+导入与运行时都原样透传登录态，`cookie check` 要求 `a1`、`webId` 与
+`web_session` 齐备。为控制账号风险，建议使用小号导出 Cookie。
 
 ## 外部依赖
 

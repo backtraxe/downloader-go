@@ -54,9 +54,10 @@ func TestRoutesAndCookieGate(t *testing.T) {
 	}
 }
 
-func TestDispatchXHSLoadsCookieAsAnonymousHeaderAndPropagatesForce(t *testing.T) {
+func TestDispatchXHSLoadsCookieVerbatimAndPropagatesForce(t *testing.T) {
 	dir := t.TempDir()
-	// 即使用户手工导入了登录态，分发层也必须只把 webId/a1 交给后端。
+	// 小红书把笔记内容置于登录墙后：分发层原样转发完整 Cookie
+	//（含 web_session 登录态），缺登录态时笔记页会落到 /login。
 	writeCookie(t, dir, "xiaohongshu", "a1=abc; webId=web; web_session=sess")
 
 	var gotURL, gotCookie string
@@ -76,11 +77,8 @@ func TestDispatchXHSLoadsCookieAsAnonymousHeaderAndPropagatesForce(t *testing.T)
 	if gotURL != raw {
 		t.Fatalf("url=%q", gotURL)
 	}
-	if gotCookie != "a1=abc; webId=web" {
+	if gotCookie != "a1=abc; webId=web; web_session=sess" {
 		t.Fatalf("cookie=%q", gotCookie)
-	}
-	if strings.Contains(gotCookie, "web_session") {
-		t.Fatalf("web_session must be stripped before use: %q", gotCookie)
 	}
 	if !gotForce {
 		t.Fatal("force not propagated")

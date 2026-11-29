@@ -61,7 +61,7 @@ func TestJSONArrays(t *testing.T) {
 	}
 }
 
-func TestImportXiaohongshuStripsWebSessionFromHeader(t *testing.T) {
+func TestImportXiaohongshuKeepsLoginState(t *testing.T) {
 	dir := t.TempDir()
 	a1 := strings.Repeat("a", xhsA1MinLen)
 	raw := "Cookie: a1=" + a1 + "; webId=web; web_session=sess"
@@ -76,10 +76,12 @@ func TestImportXiaohongshuStripsWebSessionFromHeader(t *testing.T) {
 	}
 	content := string(data)
 	if !strings.Contains(content, "a1="+a1) || !strings.Contains(content, "webId=web") {
-		t.Fatalf("anonymous cookie parts missing: %s", content)
+		t.Fatalf("core cookie parts missing: %s", content)
 	}
-	if strings.Contains(content, "web_session=") {
-		t.Fatalf("web_session must be stripped on import: %s", content)
+	// 小红书已把笔记内容置于登录墙后：web_session 登录态是下载必需的，
+	// 导入必须原样保留，只提示用户优先使用小号的 Cookie。
+	if !strings.Contains(content, "web_session=sess") {
+		t.Fatalf("web_session must be kept on import: %s", content)
 	}
 }
 
@@ -128,10 +130,10 @@ func TestImportXiaohongshuAcceptsRednote(t *testing.T) {
 	}
 	content := string(data)
 	if !strings.Contains(content, "a1=abc") || !strings.Contains(content, "webId=web") {
-		t.Fatalf("missing anonymous cookies: %s", content)
+		t.Fatalf("missing core cookies: %s", content)
 	}
-	if strings.Contains(content, "web_session=") {
-		t.Fatalf("web_session must be stripped on import: %s", content)
+	if !strings.Contains(content, "web_session=ws") {
+		t.Fatalf("web_session must be kept on import: %s", content)
 	}
 	if strings.Contains(content, "third=") {
 		t.Fatalf("third-party cookie kept: %s", content)
@@ -334,25 +336,27 @@ func TestImport(t *testing.T) {
 func TestCheckXiaohongshu(t *testing.T) {
 	a1 := strings.Repeat("a", xhsA1MinLen)
 
-	// webId 是匿名访问小红书所必需的键；即使遗留 Cookie 里有
-	// web_session，也不能用它顶替 webId。
+	// 小红书把笔记内容置于登录墙后：a1（签名基础）、webId（设备键）与
+	// web_session（登录态）三者缺一不可。
 	complete := "a1=" + a1 + "; webId=web; web_session=sess"
 	if issues := Check(complete, "xiaohongshu"); len(issues) != 0 {
-		t.Fatalf("legacy web_session should be ignored, got %+v", issues)
-	}
-
-	if issues := Check("a1="+a1+"; webId=web", "xiaohongshu"); len(issues) != 0 {
 		t.Fatalf("complete cookie reported: %+v", issues)
 	}
 
-	issues := Check("webId=w", "xiaohongshu")
-	if len(issues) != 1 || issues[0].Key != "a1" || !issues[0].Missing || issues[0].Message == "" {
+	// 缺登录态是登录墙策略下的头号缺口：纯设备态访问笔记会被落到 /login。
+	issues := Check("a1="+a1+"; webId=web", "xiaohongshu")
+	if len(issues) != 1 || issues[0].Key != "web_session" || !issues[0].Missing || issues[0].Message == "" {
+		t.Fatalf("web_session should be required, got %+v", issues)
+	}
+
+	issues = Check("webId=w", "xiaohongshu")
+	if len(issues) != 2 || issues[0].Key != "a1" || issues[1].Key != "web_session" {
 		t.Fatalf("issues = %+v", issues)
 	}
 
 	// a1 存在但过短同样算缺口。
 	issues = Check("a1=short; webId=x", "xiaohongshu")
-	if len(issues) != 1 || issues[0].Key != "a1" {
+	if len(issues) != 2 || issues[0].Key != "a1" || issues[1].Key != "web_session" {
 		t.Fatalf("short a1 issues = %+v", issues)
 	}
 
@@ -364,16 +368,17 @@ func TestCheckXiaohongshu(t *testing.T) {
 
 	// 空值 webId 同样算缺口。
 	issues = Check("a1="+a1+"; webId=", "xiaohongshu")
-	if len(issues) != 1 || issues[0].Key != "webId" {
+	if len(issues) != 2 || issues[0].Key != "webId" || issues[1].Key != "web_session" {
 		t.Fatalf("empty webId issues = %+v", issues)
 	}
 
-	if issues := Check("", "xiaohongshu"); len(issues) != 2 {
-		t.Fatalf("empty cookie should report both gaps: %+v", issues)
+	issues = Check("", "xiaohongshu")
+	if len(issues) != 3 {
+		t.Fatalf("empty cookie should report all three gaps: %+v", issues)
 	}
 
 	// 长度恰好 30 位视为足量；29 位算缺口。
-	if issues := Check("a1="+a1[:xhsA1MinLen-1]+"; webId=x", "xiaohongshu"); len(issues) != 1 || issues[0].Key != "a1" {
+	if issues := Check("a1="+a1[:xhsA1MinLen-1]+"; webId=x", "xiaohongshu"); len(issues) != 2 || issues[0].Key != "a1" {
 		t.Fatalf("29-char a1 issues = %+v", issues)
 	}
 }
