@@ -62,6 +62,33 @@ func isDirectNoteURL(rawURL string) bool {
 	return false
 }
 
+// unwrapLoginRedirect 提取登录页 redirectPath 中的原始地址。
+//
+// 小红书短链常先 302 到笔记/主页，未登录时再跳到
+// /login?redirectPath=<原始地址>。只看最终 URL 会丢失目标，因此回解
+// 登录参数；多层登录跳转最多解 3 次。
+func unwrapLoginRedirect(rawURL string) string {
+	current := rawURL
+	for range 3 {
+		u, err := url.Parse(current)
+		if err != nil || !strings.Contains(strings.ToLower(u.Path), "login") {
+			break
+		}
+		target := u.Query().Get("redirectPath")
+		if target == "" {
+			break
+		}
+		if decoded, err := url.QueryUnescape(target); err == nil {
+			target = decoded
+		}
+		if target == "" || target == current {
+			break
+		}
+		current = target
+	}
+	return current
+}
+
 // isNotePageURL 判断 URL 路径是否为带作品 ID 的笔记页。
 func isNotePageURL(rawURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
@@ -97,6 +124,7 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 	if d == nil || d.HTTP == nil {
 		return failed("下载客户端未配置")
 	}
+	rawURL = unwrapLoginRedirect(rawURL)
 	// 主页链接与笔记链接共用下载入口，直接交回主页批量流程，避免被
 	// 当作笔记页（短链展开后同样可能落到 /user/profile/）。
 	if IsUserProfileURL(rawURL) {
@@ -121,6 +149,7 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 		}
 		pageURL = resolved
 	}
+	pageURL = unwrapLoginRedirect(pageURL)
 	if IsUserProfileURL(pageURL) {
 		return d.DownloadUser(ctx, pageURL, cookie, force)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"testing"
 	"time"
@@ -90,6 +91,15 @@ func TestUserProfileID(t *testing.T) {
 	}
 	if got := UserProfileID("https://www.xiaohongshu.com/user/profile/abc123?xsec_token=t"); got != "abc123" {
 		t.Fatalf("id=%q", got)
+	}
+	if !IsUserProfileURL("https://m.xiaohongshu.com/user/profile/abc123?xsec_token=t") {
+		t.Fatal("expected mobile profile URL")
+	}
+	if got := UserProfileID("https://m.xiaohongshu.com/user/profile/abc123?xsec_token=t"); got != "abc123" {
+		t.Fatalf("mobile id=%q", got)
+	}
+	if !IsUserProfileURL("https://m.rednote.com/user/profile/abc123") {
+		t.Fatal("expected rednote mobile profile URL")
 	}
 	if IsUserProfileURL("https://www.xiaohongshu.com/explore/abc123") {
 		t.Fatal("note URL must not be profile")
@@ -221,7 +231,8 @@ func TestDownloadShortLinkToUserProfile(t *testing.T) {
 	var srv *httptest.Server
 	mux := http.NewServeMux()
 	mux.HandleFunc("/short/profile", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, srv.URL+"/user/profile/author1?xsec_token=tok", http.StatusFound)
+		target := srv.URL + "/user/profile/author1?xsec_token=tok"
+		http.Redirect(w, r, srv.URL+"/login?redirectPath="+url.QueryEscape(target), http.StatusFound)
 	})
 	mux.HandleFunc("/api/sns/web/v1/user_posted", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

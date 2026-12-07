@@ -25,7 +25,7 @@ const (
 var (
 	xhsUserAPIBase   = "https://edith.xiaohongshu.com"
 	xhsUserNoteBase  = "https://www.xiaohongshu.com"
-	xhsUserProfileRe = regexp.MustCompile(`(?i)^https?://(?:www\.)?(?:xiaohongshu|rednote)\.com/user/profile/([a-z0-9]+)`)
+	xhsUserProfileRe = regexp.MustCompile(`(?i)^https?://(?:[a-z0-9-]+\.)*(?:xiaohongshu|rednote)\.com(?::\d+)?/user/profile/([a-z0-9]+)`)
 )
 
 const (
