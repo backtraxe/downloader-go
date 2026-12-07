@@ -14,7 +14,8 @@ import (
 const (
 	// albumSize 是 sendMediaGroup 单组上限。
 	albumSize = 10
-	// albumPayloadBytes 限制单组媒体文件总大小，并为 multipart 封装预留 1MiB。
+	// albumPayloadBytes 限制普通媒体单组总大小，并为 multipart 封装
+	// 预留 1MiB；同一次切分的视频片段为保证单个相册消息不受此预算拆分。
 	albumPayloadBytes = maxUploadBytes - 1<<20
 )
 
@@ -61,6 +62,7 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 	var media []FileInfo
 	var documents []string
 	var generated []string
+	splitSeq := 0
 	defer func() {
 		if u.KeepGenerated {
 			return
@@ -113,13 +115,14 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 					continue
 				}
 				generated = append(generated, segments...)
+				splitSeq++
 				for _, segment := range segments {
 					segmentInfo, statErr := os.Stat(segment)
 					if statErr != nil {
 						return sent, skipped, fmt.Errorf("telegram: stat %s: %w", segment, statErr)
 					}
 					media = append(media, FileInfo{
-						Path: segment, Size: segmentInfo.Size(), Kind: Video,
+						Path: segment, Size: segmentInfo.Size(), Kind: Video, splitID: splitSeq,
 					})
 				}
 				continue
@@ -138,7 +141,13 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 		for len(group) > 0 {
 			n := 1
 			payloadBytes := group[0].Size
-			for n < len(group) && payloadBytes+group[n].Size <= albumPayloadBytes {
+			for n < len(group) {
+				// 同一切分产生的视频片段必须留在同一相册消息；不能因
+				// 45MiB 片段相加超过单请求预算而被拆成两条消息。
+				sameSplit := group[n].splitID != 0 && group[n].splitID == group[n-1].splitID
+				if !sameSplit && payloadBytes+group[n].Size > albumPayloadBytes {
+					break
+				}
 				payloadBytes += group[n].Size
 				n++
 			}

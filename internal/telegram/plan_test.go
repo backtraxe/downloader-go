@@ -199,3 +199,22 @@ func TestPlanGroupsEmpty(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestPlanGroupsKeepsSplitRunTogether(t *testing.T) {
+	files := make([]FileInfo, 0, 12)
+	for range 9 {
+		files = append(files, FileInfo{Path: "p", Kind: Photo})
+	}
+	for range 3 {
+		files = append(files, FileInfo{Path: "s", Kind: Video, splitID: 7})
+	}
+	groups := PlanGroups(files, 10)
+	if len(groups) != 2 || len(groups[0]) != 9 || len(groups[1]) != 3 {
+		t.Fatalf("groups=%v", groups)
+	}
+	for _, f := range groups[1] {
+		if f.splitID != 7 {
+			t.Fatalf("split segments separated: %v", groups)
+		}
+	}
+}

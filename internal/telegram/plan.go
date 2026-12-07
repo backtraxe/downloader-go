@@ -30,6 +30,30 @@ type FileInfo struct {
 	Path string
 	Size int64
 	Kind FileKind
+
+	// splitID 标记同一次视频切分产生的片段；普通文件恒为 0。
+	// PlanGroups 与上传分组据此避免把同一切分结果拆到不同消息。
+	splitID int
+}
+
+// keepSplitRunTogether 避免分组边界把同一切分产生的片段拆开。
+// 片段数本身超过 max 时仍按 max 切分，保证单组不超过相册上限。
+func keepSplitRunTogether(files []FileInfo, n int) int {
+	if n <= 0 || n >= len(files) {
+		return n
+	}
+	id := files[n].splitID
+	if id == 0 || id != files[n-1].splitID {
+		return n
+	}
+	start := n - 1
+	for start > 0 && files[start-1].splitID == id {
+		start--
+	}
+	if start == 0 {
+		return n
+	}
+	return start
 }
 
 // Classify 按扩展名判断文件的发送类别。
@@ -158,9 +182,8 @@ func truncateCaption(caption string) string {
 }
 
 // PlanGroups 把可进相册的 Photo/Video 按输入顺序切成每组至多 max 项。
-//
 // Document 不返回，调用方逐个发送。max <= 0 时使用 Telegram 的相册
-// 上限 10。
+// 上限 10。splitID 非 0 的同一切分片段不会被分到不同组（超过 max 除外）。
 func PlanGroups(files []FileInfo, max int) [][]FileInfo {
 	if max <= 0 {
 		max = 10
@@ -177,6 +200,7 @@ func PlanGroups(files []FileInfo, max int) [][]FileInfo {
 		if n > len(eligible) {
 			n = len(eligible)
 		}
+		n = keepSplitRunTogether(eligible, n)
 		groups = append(groups, eligible[:n])
 		eligible = eligible[n:]
 	}
