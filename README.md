@@ -164,16 +164,20 @@ bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成
 <data-dir>/
   config.json        Telegram 配置（不要提交）
   cookies/<site>.txt Cookie（不要提交）
-  history.db         下载历史数据库（不要提交）
+  history.db         下载历史数据库（bbolt）
+  history.json       文件锁不可用时的历史兜底（自动创建）
   download/<site>[/<author>]/...   下载产物
 ```
 
-`download/`、`cookies/`、`history.db` 与 `config.json` 均相对于数据目录解析。
+`download/`、`cookies/`、`config.json` 与历史文件均相对于数据目录解析。
 
 抖音与小红书按**站点 + 作品 ID** 记录下载历史，作者 ID 单独留档；文件再按
 角色关联。作者昵称或作品标题变化不会触发重下；历史文件仍存在即跳过，只有
 文件被删除时才重新下载，大小只留档、不作为重下依据。`run -f` / bot 的
 `/force` 仍可强制重下并更新记录。
+
+部分共享存储/FUSE 文件系统不支持 `history.db` 的文件锁，程序会自动改用
+`history.json` 并记录告警；无需手工迁移。
 
 ## 小红书频率控制
 

@@ -137,7 +137,8 @@ gh release view v0.1.1 --json tagName,isDraft,isPrerelease,assets
   `--disable-limits` 重试一次，不能对所有图片默认关闭限制；回归测试见
   `TestPreparePhotoHEICRetriesChildBoxLimit`。
 - **数据目录**：`--data-dir` > `DOWNLOADER_HOME` > 当前工作目录；
-  `download/`、`cookies/`、`history.db`、`config.json` 都相对于数据目录。
+  `download/`、`cookies/`、`history.db`、`history.json`、`config.json`
+  都相对于数据目录。`--data-dir` 只接受写在子命令之前。
   `--data-dir` 只接受写在子命令之前。
 - **输出布局**：`download/<site>[/<author>]/<标题>_<ID>/` 或
   `download/<site>[/<author>]/<标题>.<ext>`。

@@ -3,6 +3,7 @@ package history
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -119,5 +120,64 @@ func TestExistingWork(t *testing.T) {
 	}
 	if _, ok, err := store.ExistingWork("xiaohongshu:note"); err != nil || ok {
 		t.Fatalf("missing file should not hit: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestJSONFallbackOnENOSYS(t *testing.T) {
+	dir := t.TempDir()
+	store := Open(dir)
+	calls := 0
+	if err := store.withFallback(func(j *jsonBackend) error {
+		calls++
+		if j == nil {
+			return syscall.ENOSYS
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || !store.useJSON {
+		t.Fatalf("calls=%d useJSON=%v", calls, store.useJSON)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "history.json")); err != nil {
+		t.Fatalf("fallback marker: %v", err)
+	}
+	if !Open(dir).useJSON {
+		t.Fatal("reopened store should use JSON fallback")
+	}
+}
+
+func TestJSONStoreCRUD(t *testing.T) {
+	store := Open(t.TempDir())
+	store.useJSON = true
+	if err := store.Update("xiaohongshu:note", func(rec *WorkRecord) {
+		rec.Site = "xiaohongshu"
+		rec.WorkID = "note"
+		rec.Complete = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec, found, err := store.Get("xiaohongshu:note")
+	if err != nil || !found || !rec.Complete {
+		t.Fatalf("rec=%+v found=%v err=%v", rec, found, err)
+	}
+	if err := store.SaveAuthor(AuthorRecord{
+		Key: AuthorKey("douyin", "sec"), Site: "douyin", AuthorID: "sec", Cursor: "9", HasMore: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	author, found, err := store.GetAuthor(AuthorKey("douyin", "sec"))
+	if err != nil || !found || author.Cursor != "9" {
+		t.Fatalf("author=%+v found=%v err=%v", author, found, err)
+	}
+	works, err := store.ListWorks(10)
+	if err != nil || len(works) != 1 {
+		t.Fatalf("works=%v err=%v", works, err)
+	}
+	if found, err := store.DeleteWorkFound("xiaohongshu:note"); err != nil || !found {
+		t.Fatalf("delete work found=%v err=%v", found, err)
+	}
+	if found, err := store.DeleteAuthorFound(AuthorKey("douyin", "sec")); err != nil || !found {
+		t.Fatalf("delete author found=%v err=%v", found, err)
 	}
 }

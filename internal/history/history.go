@@ -1,16 +1,19 @@
 // Package history 使用 bbolt 记录作品与文件的下载历史。
 //
 // 历史记录以稳定的站点作品 ID 为键，文件以角色（image:001、video:001 等）
-// 关联，避免标题、作者昵称变化导致重复下载。数据库存放在
-// <data-dir>/history.db，不进入 download/，也不会被 Telegram 当作产物。
+// 关联，避免标题、作者昵称变化导致重复下载。默认存放在
+// <data-dir>/history.db；文件系统不支持文件锁时改用 history.json 兜底。
+// 两者都不进入 download/，也不会被 Telegram 当作产物。
 package history
 
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -23,10 +26,15 @@ var (
 	dbMu sync.Mutex
 )
 
-// Store 是 history.db 的访问入口。
+// Store 是 history.db 的访问入口。文件系统不支持 bbolt 文件锁时，
+// 自动改用同目录 history.json。
 type Store struct {
 	dataDir string
 	path    string
+
+	mu      sync.Mutex
+	useJSON bool
+	json    *jsonBackend
 }
 
 // FileRecord 描述一个已下载文件。Path 相对 dataDir，使用 slash 分隔。
@@ -70,10 +78,64 @@ type AuthorRecord struct {
 
 // Open 返回 dataDir 对应的历史存储；数据库在首次写入时创建。
 func Open(dataDir string) *Store {
-	return &Store{
+	s := &Store{
 		dataDir: dataDir,
 		path:    filepath.Join(dataDir, "history.db"),
 	}
+	if _, err := os.Stat(s.jsonPath()); err == nil {
+		s.useJSON = true
+	}
+	return s
+}
+
+func (s *Store) jsonPath() string {
+	return filepath.Join(s.dataDir, "history.json")
+}
+
+func (s *Store) jsonBackend() *jsonBackend {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.json == nil {
+		s.json = &jsonBackend{dataDir: s.dataDir, path: s.jsonPath()}
+	}
+	return s.json
+}
+
+func (s *Store) useJSONBackend() bool {
+	s.mu.Lock()
+	if s.useJSON {
+		s.mu.Unlock()
+		return true
+	}
+	s.mu.Unlock()
+	if _, err := os.Stat(s.jsonPath()); err == nil {
+		s.mu.Lock()
+		s.useJSON = true
+		s.mu.Unlock()
+		return true
+	}
+	return false
+}
+
+// withFallback 优先使用 bbolt；遇到 ENOSYS（常见于共享存储不支持 flock）
+// 时切换到 JSON 兜底并重试，避免历史功能在 Termux 上整体不可用。
+func (s *Store) withFallback(op func(json *jsonBackend) error) error {
+	if s.useJSONBackend() {
+		return op(s.jsonBackend())
+	}
+	err := op(nil)
+	if !errors.Is(err, syscall.ENOSYS) {
+		return err
+	}
+	backend := s.jsonBackend()
+	s.mu.Lock()
+	s.useJSON = true
+	s.mu.Unlock()
+	if ensureErr := backend.Ensure(); ensureErr != nil {
+		slog.Warn("创建 JSON 历史兜底文件失败", "path", backend.path, "error", ensureErr)
+	}
+	slog.Warn("history.db 文件锁不可用，已改用 history.json", "dir", s.dataDir)
+	return op(backend)
 }
 
 // WorkKey 生成作品去重键。作品 ID 在平台内全局唯一，作者 ID 存入记录
@@ -95,6 +157,24 @@ func AuthorKey(site, authorID string) string {
 
 // Get 读取作品记录。
 func (s *Store) Get(key string) (WorkRecord, bool, error) {
+	var rec WorkRecord
+	var found bool
+	err := s.withFallback(func(j *jsonBackend) error {
+		if j != nil {
+			var err error
+			rec, found, err = j.Get(key)
+			return err
+		}
+		var err error
+		rec, found, err = s.getBolt(key)
+		return err
+	})
+	return rec, found, err
+}
+
+// getBolt 读取作品记录（bbolt）。
+// Get 读取作品记录。
+func (s *Store) getBolt(key string) (WorkRecord, bool, error) {
 	if key == "" {
 		return WorkRecord{}, false, nil
 	}
@@ -144,6 +224,17 @@ func (s *Store) Get(key string) (WorkRecord, bool, error) {
 
 // Update 在一个事务内读取、修改并写回作品记录。
 func (s *Store) Update(key string, fn func(*WorkRecord)) error {
+	return s.withFallback(func(j *jsonBackend) error {
+		if j != nil {
+			return j.Update(key, fn)
+		}
+		return s.updateBolt(key, fn)
+	})
+}
+
+// updateBolt 在 bbolt 事务内更新作品记录。
+// Update 在一个事务内读取、修改并写回作品记录。
+func (s *Store) updateBolt(key string, fn func(*WorkRecord)) error {
 	if key == "" {
 		return errors.New("history: empty work key")
 	}
@@ -249,6 +340,23 @@ func (s *Store) NewFileRecord(role, path string) (FileRecord, error) {
 
 // GetAuthor 读取用户主页续传记录。
 func (s *Store) GetAuthor(key string) (AuthorRecord, bool, error) {
+	var rec AuthorRecord
+	var found bool
+	err := s.withFallback(func(j *jsonBackend) error {
+		if j != nil {
+			var err error
+			rec, found, err = j.GetAuthor(key)
+			return err
+		}
+		var err error
+		rec, found, err = s.getAuthorBolt(key)
+		return err
+	})
+	return rec, found, err
+}
+
+// getAuthorBolt 读取用户主页续传记录（bbolt）。
+func (s *Store) getAuthorBolt(key string) (AuthorRecord, bool, error) {
 	if key == "" {
 		return AuthorRecord{}, false, nil
 	}
@@ -295,6 +403,17 @@ func (s *Store) GetAuthor(key string) (AuthorRecord, bool, error) {
 
 // SaveAuthor 写入用户主页续传记录。
 func (s *Store) SaveAuthor(rec AuthorRecord) error {
+	return s.withFallback(func(j *jsonBackend) error {
+		if j != nil {
+			return j.SaveAuthor(rec)
+		}
+		return s.saveAuthorBolt(rec)
+	})
+}
+
+// saveAuthorBolt 写入用户主页续传记录（bbolt）。
+func (s *Store) saveAuthorBolt(rec AuthorRecord) error {
+
 	if rec.Key == "" {
 		return errors.New("history: empty author key")
 	}
@@ -326,6 +445,22 @@ func (s *Store) SaveAuthor(rec AuthorRecord) error {
 
 // ListWorks 按 key 顺序列出作品记录，limit <= 0 时默认 50 条。
 func (s *Store) ListWorks(limit int) ([]WorkRecord, error) {
+	var records []WorkRecord
+	err := s.withFallback(func(j *jsonBackend) error {
+		if j != nil {
+			var err error
+			records, err = j.ListWorks(limit)
+			return err
+		}
+		var err error
+		records, err = s.listWorksBolt(limit)
+		return err
+	})
+	return records, err
+}
+
+// listWorksBolt 按 key 顺序列出作品记录（bbolt）。
+func (s *Store) listWorksBolt(limit int) ([]WorkRecord, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -378,7 +513,18 @@ func (s *Store) DeleteWork(key string) error {
 
 // DeleteWorkFound 删除作品记录并报告是否存在。
 func (s *Store) DeleteWorkFound(key string) (bool, error) {
-	return s.deleteFrom(worksBucket, key)
+	found := false
+	err := s.withFallback(func(j *jsonBackend) error {
+		if j != nil {
+			var err error
+			found, err = j.DeleteWork(key)
+			return err
+		}
+		var err error
+		found, err = s.deleteBolt(worksBucket, key)
+		return err
+	})
+	return found, err
 }
 
 // DeleteAuthor 删除用户主页续传记录。
@@ -389,10 +535,21 @@ func (s *Store) DeleteAuthor(key string) error {
 
 // DeleteAuthorFound 删除用户主页续传记录并报告是否存在。
 func (s *Store) DeleteAuthorFound(key string) (bool, error) {
-	return s.deleteFrom(authorsBucket, key)
+	found := false
+	err := s.withFallback(func(j *jsonBackend) error {
+		if j != nil {
+			var err error
+			found, err = j.DeleteAuthor(key)
+			return err
+		}
+		var err error
+		found, err = s.deleteBolt(authorsBucket, key)
+		return err
+	})
+	return found, err
 }
 
-func (s *Store) deleteFrom(bucketName []byte, key string) (bool, error) {
+func (s *Store) deleteBolt(bucketName []byte, key string) (bool, error) {
 	if key == "" {
 		return false, errors.New("history: empty key")
 	}
