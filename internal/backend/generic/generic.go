@@ -158,57 +158,97 @@ const (
 	outcomeFailed
 )
 
-// downloadAll 并发下载全部候选。总并发 5，同一 host 2 路；结果按候选
-// 原始顺序汇总，保证同一次运行内 Post.Files 的次序稳定。
+// downloadJob 是一个待下载候选及其调度信息。
+type downloadJob struct {
+	index     int
+	candidate Candidate
+	host      string
+}
+
+// downloadAll 用固定 worker pool 下载全部候选。
+
+// 总并发 5，同一 host 最多 2 路；worker 只领取 host 名额未满的候选，
+// 不会因为某个 host 排队而阻塞其他 host。结果按候选原始顺序汇总。
 func (d *Downloader) downloadAll(
 	ctx context.Context,
 	candidates []Candidate,
 	pageURL, dir string,
 	force bool,
 ) (result.Counts, []string) {
-	var (
-		wg     sync.WaitGroup
-		mu     sync.Mutex
-		counts result.Counts
-		files  = make([]string, len(candidates))
-		kept   = make([]bool, len(candidates))
-
-		total    = make(chan struct{}, totalConcurrency)
-		hostSems sync.Map
-	)
+	var counts result.Counts
+	files := make([]string, len(candidates))
+	kept := make([]bool, len(candidates))
+	if len(candidates) == 0 {
+		return counts, nil
+	}
 
 	// 不覆盖 User-Agent：httpclient.Client 会补上与 TLS 指纹同版本的
 	// profile UA，后端口径覆盖会造成 UA/指纹错配。
 	header := http.Header{}
 	header.Set("Referer", pageURL)
 
+	hostJobs := make(map[string][]downloadJob)
 	for index, candidate := range candidates {
-		wg.Add(1)
-		go func(index int, candidate Candidate) {
-			defer wg.Done()
+		host := ""
+		if u, err := url.Parse(candidate.URL); err == nil {
+			host = u.Host
+		}
+		hostJobs[host] = append(hostJobs[host], downloadJob{
+			index: index, candidate: candidate, host: host,
+		})
+	}
+	remaining := len(candidates)
+	readyHosts := make([]string, 0, len(hostJobs))
+	hostReady := make(map[string]bool, len(hostJobs))
+	for host := range hostJobs {
+		readyHosts = append(readyHosts, host)
+		hostReady[host] = true
+	}
 
-			// 先按 host 排队，再占用总并发名额：等待同一图床时不会占着
-			// 全局名额，其他 host 仍可继续下载。
-			host := ""
-			if u, err := url.Parse(candidate.URL); err == nil {
-				host = u.Host
+	workerCount := totalConcurrency
+	if len(candidates) < workerCount {
+		workerCount = len(candidates)
+	}
+
+	var (
+		mu           sync.Mutex
+		cond         = sync.NewCond(&mu)
+		inFlightHost = make(map[string]int)
+		wg           sync.WaitGroup
+	)
+
+	worker := func() {
+		defer wg.Done()
+		for {
+			mu.Lock()
+			for len(readyHosts) == 0 {
+				if remaining == 0 {
+					mu.Unlock()
+					return
+				}
+				cond.Wait()
 			}
-			hostSem := hostSemaphore(&hostSems, host)
-			hostSem <- struct{}{}
-			defer func() { <-hostSem }()
 
-			total <- struct{}{}
-			defer func() { <-total }()
+			host := readyHosts[0]
+			job := hostJobs[host][0]
+			hostJobs[host] = hostJobs[host][1:]
+			inFlightHost[host]++
+			remaining--
+			if len(hostJobs[host]) == 0 || inFlightHost[host] >= hostConcurrency {
+				readyHosts = readyHosts[1:]
+				hostReady[host] = false
+			}
+			mu.Unlock()
 
-			got, saved := d.downloadOne(ctx, candidate, index+1, dir, force, header)
+			got, saved := d.downloadOne(ctx, job.candidate, job.index+1, dir, force, header)
 
 			mu.Lock()
-			defer mu.Unlock()
+			inFlightHost[host]--
 			switch got {
 			case outcomeDownloaded:
 				counts.Downloaded++
-				files[index] = saved
-				kept[index] = true
+				files[job.index] = saved
+				kept[job.index] = true
 			case outcomeSkipped:
 				counts.Skipped++
 			case outcomeFiltered:
@@ -216,7 +256,18 @@ func (d *Downloader) downloadAll(
 			case outcomeFailed:
 				counts.Failed++
 			}
-		}(index, candidate)
+			if len(hostJobs[host]) > 0 && inFlightHost[host] < hostConcurrency && !hostReady[host] {
+				readyHosts = append(readyHosts, host)
+				hostReady[host] = true
+			}
+			cond.Broadcast()
+			mu.Unlock()
+		}
+	}
+
+	wg.Add(workerCount)
+	for i := 0; i < workerCount; i++ {
+		go worker()
 	}
 	wg.Wait()
 
@@ -298,13 +349,4 @@ func (d *Downloader) downloadOne(
 // clearSkipMarker 删除跳过标记；标记不存在时静默忽略。
 func clearSkipMarker(marker string) {
 	_ = os.Remove(marker)
-}
-
-// hostSemaphore 返回 host 对应的并发信号量，首次访问时创建。
-func hostSemaphore(sems *sync.Map, host string) chan struct{} {
-	if value, ok := sems.Load(host); ok {
-		return value.(chan struct{})
-	}
-	value, _ := sems.LoadOrStore(host, make(chan struct{}, hostConcurrency))
-	return value.(chan struct{})
 }

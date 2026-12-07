@@ -266,7 +266,9 @@ func (b *Bot) HandleMessage(ctx context.Context, msg tgapi.Message) error {
 			sent += n
 			skippedPaths = append(skippedPaths, skippedFiles...)
 			if err != nil {
-				if notSent := len(post.Files) - n; notSent > 0 {
+				// skipped 是超限等明确未发送项，不应计入失败；其余才是
+				// 本次未回传（出错或未尝试）的文件数。
+				if notSent := len(post.Files) - n - len(skippedFiles); notSent > 0 {
 					failed += notSent
 				}
 				if replyErr := b.reply(reqCtx, chatID, "上传失败："+err.Error()); replyErr != nil {

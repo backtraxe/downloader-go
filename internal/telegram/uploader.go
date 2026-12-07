@@ -142,10 +142,11 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 				payloadBytes += group[n].Size
 				n++
 			}
-			if err := u.sendGroup(ctx, chatID, group[:n], caption, captionPosition(n, opts.CaptionIndex)); err != nil {
+			sentInGroup, err := u.sendGroup(ctx, chatID, group[:n], caption, captionPosition(n, opts.CaptionIndex))
+			sent += sentInGroup
+			if err != nil {
 				return sent, skipped, err
 			}
-			sent += n
 			group = group[n:]
 		}
 	}
@@ -180,9 +181,12 @@ func captionPosition(groupSize, requested int) int {
 // 单项由 sendSingle 直接发送。多项走 sendMediaGroup；相册对图片格式的
 // 处理比单张更严格，整组失败且原因是图片处理时，逐项重发，避免一张坏图
 // 中断整批。逐项发送时仍由 captionIndex 选择携带 caption 的一项。
-func (u *Uploader) sendGroup(ctx context.Context, chatID string, group []FileInfo, caption string, captionIndex int) error {
+func (u *Uploader) sendGroup(ctx context.Context, chatID string, group []FileInfo, caption string, captionIndex int) (int, error) {
 	if len(group) == 1 {
-		return u.sendSingle(ctx, chatID, group[0], caption)
+		if err := u.sendSingle(ctx, chatID, group[0], caption); err != nil {
+			return 0, err
+		}
+		return 1, nil
 	}
 
 	items := make([]tgapi.Media, 0, len(group))
@@ -193,23 +197,24 @@ func (u *Uploader) sendGroup(ctx context.Context, chatID string, group []FileInf
 		}
 		items = append(items, item)
 	}
-	_, err := u.API.SendMediaGroup(ctx, chatID, items)
-	if err == nil {
-		return nil
-	}
-	if !isImageProcessingError(err) {
-		return err
-	}
-	for i, file := range group {
-		itemCaption := ""
-		if i == captionIndex {
-			itemCaption = caption
+	if _, err := u.API.SendMediaGroup(ctx, chatID, items); err != nil {
+		if !isImageProcessingError(err) {
+			return 0, err
 		}
-		if err := u.sendSingle(ctx, chatID, file, itemCaption); err != nil {
-			return err
+		sent := 0
+		for i, file := range group {
+			itemCaption := ""
+			if i == captionIndex {
+				itemCaption = caption
+			}
+			if err := u.sendSingle(ctx, chatID, file, itemCaption); err != nil {
+				return sent, err
+			}
+			sent++
 		}
+		return sent, nil
 	}
-	return nil
+	return len(group), nil
 }
 
 // sendSingle 按单张照片或视频发送。

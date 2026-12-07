@@ -51,9 +51,10 @@ DOWNLOADER_DNS=off dl-go bot      # 保留系统解析器
 ```
 
 Termux 的 CA 证书在 `$PREFIX/etc/tls/`，不在 Go 默认查找的路径里。
-`dl-go` 启动时会自动设置 `SSL_CERT_FILE` / `SSL_CERT_DIR`，避免
-`x509: certificate signed by unknown authority`；如需覆盖，可在启动前
-自行 export 这两个变量。
+Termux 的 CA 证书在 `$PREFIX/etc/tls/`，不在 Go 默认查找的路径里。
+`dl-go` 启动时会在环境变量为空时自动设置 `SSL_CERT_FILE` /
+`SSL_CERT_DIR`，避免 `x509: certificate signed by unknown authority`；
+启动前已自行 export 的值会保留。
 
 日志时间默认使用 `Asia/Shanghai`（`+08:00`）。需要改时区时：
 

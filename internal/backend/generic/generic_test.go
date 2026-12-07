@@ -884,6 +884,67 @@ func TestDownloadLimitsSameHostConcurrency(t *testing.T) {
 		t.Fatalf("same-host concurrency reached %d, want <= 2", got)
 	}
 }
+func TestDownloadAllDoesNotBlockOtherHosts(t *testing.T) {
+	img := pngBytes(t, 400, 400)
+	aStarted := make(chan struct{}, 3)
+	releaseA := make(chan struct{})
+	bCalled := make(chan struct{})
+	var bOnce sync.Once
+
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		aStarted <- struct{}{}
+		<-releaseA
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(img)
+	}))
+	defer srvA.Close()
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bOnce.Do(func() { close(bCalled) })
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(img)
+	}))
+	defer srvB.Close()
+
+	candidates := []Candidate{
+		{URL: srvA.URL + "/a1.png", Kind: ".png"},
+		{URL: srvA.URL + "/a2.png", Kind: ".png"},
+		{URL: srvA.URL + "/a3.png", Kind: ".png"},
+		{URL: srvB.URL + "/b1.png", Kind: ".png"},
+	}
+	d := &Downloader{HTTP: httpclient.New(httpclient.Options{}), DataDir: t.TempDir()}
+	type downloadResult struct {
+		counts result.Counts
+		files  []string
+	}
+	done := make(chan downloadResult, 1)
+	go func() {
+		counts, files := d.downloadAll(context.Background(), candidates, srvA.URL, t.TempDir(), false)
+		done <- downloadResult{counts: counts, files: files}
+	}()
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-aStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("same-host downloads did not start")
+		}
+	}
+	select {
+	case <-bCalled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("other host was blocked by a full same-host queue")
+	}
+	close(releaseA)
+
+	select {
+	case got := <-done:
+		if got.counts.Downloaded != 4 || len(got.files) != 4 {
+			t.Fatalf("counts=%+v files=%d", got.counts, len(got.files))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("downloadAll did not finish")
+	}
+}
 
 func pngBytes(t *testing.T, width, height int) []byte {
 	t.Helper()

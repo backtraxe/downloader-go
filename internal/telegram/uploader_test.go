@@ -438,3 +438,48 @@ func TestSendSkipsOversizedDocument(t *testing.T) {
 		t.Fatalf("unexpected API requests: %v", rec.paths)
 	}
 }
+func TestSendWithOptionsReportsPartialSentOnFallbackError(t *testing.T) {
+	dir := t.TempDir()
+	files := []string{
+		filepath.Join(dir, "a.jpg"),
+		filepath.Join(dir, "b.jpg"),
+		filepath.Join(dir, "c.jpg"),
+	}
+	for _, path := range files {
+		writeTestJPEG(t, path, 10, 10)
+	}
+
+	photoCalls := 0
+	handler := func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/sendMediaGroup"):
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": false, "error_code": 400,
+				"description": `Bad Request: IMAGE_PROCESS_FAILED`,
+			})
+		case strings.HasSuffix(req.URL.Path, "/sendPhoto"):
+			photoCalls++
+			if photoCalls == 2 {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "description": "boom"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": 1}})
+		default:
+			http.Error(w, "unexpected", http.StatusNotFound)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(handler))
+	defer srv.Close()
+
+	u := &Uploader{API: &tgapi.Client{Token: "test", BaseURL: srv.URL, HTTP: srv.Client()}}
+	sent, skipped, err := u.SendWithOptions(context.Background(), "123", result.Post{Files: files}, SendOptions{})
+	if err == nil {
+		t.Fatal("want upload error")
+	}
+	if sent != 1 || len(skipped) != 0 {
+		t.Fatalf("sent=%d skipped=%v err=%v, want sent=1 skipped=0", sent, skipped, err)
+	}
+}

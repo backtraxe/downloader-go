@@ -70,3 +70,26 @@ func TestConfigureMissingFilesNoop(t *testing.T) {
 		t.Fatal("missing cert file must not be set")
 	}
 }
+func TestConfigurePreservesUserEnv(t *testing.T) {
+	vars := map[string]string{
+		"PREFIX":        "/data/data/com.termux/files/usr",
+		"SSL_CERT_FILE": "/custom/cert.pem",
+		"SSL_CERT_DIR":  "/custom/certs",
+		"ZONEINFO":      "/custom/zoneinfo",
+	}
+	stat := func(string) (os.FileInfo, error) { return fakeInfo{dir: true}, nil }
+	Configure(func(k string) string { return vars[k] }, func(k, v string) error {
+		vars[k] = v
+		return nil
+	}, stat)
+
+	if vars["SSL_CERT_FILE"] != "/custom/cert.pem" {
+		t.Fatalf("SSL_CERT_FILE=%q", vars["SSL_CERT_FILE"])
+	}
+	if vars["SSL_CERT_DIR"] != "/custom/certs" {
+		t.Fatalf("SSL_CERT_DIR=%q", vars["SSL_CERT_DIR"])
+	}
+	if vars["ZONEINFO"] != "/custom/zoneinfo" {
+		t.Fatalf("ZONEINFO=%q", vars["ZONEINFO"])
+	}
+}

@@ -933,3 +933,50 @@ func TestRunHandlesChannelPost(t *testing.T) {
 		t.Fatalf("replies=%q", replies)
 	}
 }
+func TestHandleMessageCountsSkippedSeparatelyFromFailed(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big.bin")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxUploadBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	photo := filepath.Join(dir, "a.jpg")
+	writeTestJPEG(t, photo, 10, 10)
+
+	rec := &fakeTelegram{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasSuffix(req.URL.Path, "/sendPhoto") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "description": "boom"})
+			return
+		}
+		rec.handler(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	api := &tgapi.Client{Token: "test", BaseURL: srv.URL, HTTP: srv.Client()}
+	bot := &Bot{
+		API:      api,
+		Config:   config.Telegram{AllowedUsers: []int64{1}},
+		Uploader: &Uploader{API: api},
+		Dispatch: func(context.Context, string, bool) result.Result {
+			return result.Result{
+				Status: result.Downloaded,
+				Posts:  []result.Post{{Files: []string{big, photo}}},
+			}
+		},
+	}
+	if err := bot.HandleMessage(context.Background(), message("10", "private", 1, "https://example.com/x")); err != nil {
+		t.Fatal(err)
+	}
+	replies := strings.Join(rec.replies(), "\n")
+	if !strings.Contains(replies, "上传失败：1 项未回传，1 项超限跳过") {
+		t.Fatalf("skipped file was counted as failed: %q", replies)
+	}
+}

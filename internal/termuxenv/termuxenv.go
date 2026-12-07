@@ -15,25 +15,26 @@ import (
 	"strings"
 )
 
-// Configure sets SSL_CERT_FILE/SSL_CERT_DIR when running on Termux and the
-// files exist. It is a no-op elsewhere.
+// Configure sets SSL_CERT_FILE/SSL_CERT_DIR/ZONEINFO when running on Termux
+// and the target files exist. User-provided values are preserved; only empty
+// variables are filled. It is a no-op elsewhere.
 func Configure(getenv func(string) string, setenv func(string, string) error, stat func(string) (os.FileInfo, error)) {
 	prefix := getenv("PREFIX")
 	if !strings.Contains(prefix, "com.termux") {
 		return
 	}
 	certFile := filepath.Join(prefix, "etc", "tls", "cert.pem")
-	if _, err := stat(certFile); err == nil {
+	if _, err := stat(certFile); err == nil && strings.TrimSpace(getenv("SSL_CERT_FILE")) == "" {
 		_ = setenv("SSL_CERT_FILE", certFile)
 	}
 	certDir := filepath.Join(prefix, "etc", "tls", "certs")
-	if info, err := stat(certDir); err == nil && info.IsDir() {
+	if info, err := stat(certDir); err == nil && info.IsDir() && strings.TrimSpace(getenv("SSL_CERT_DIR")) == "" {
 		_ = setenv("SSL_CERT_DIR", certDir)
 	}
 	// Go's time.LoadLocation does not search Termux's prefix; point ZONEINFO
 	// at the tzdata directory so Asia/Shanghai resolves.
 	zoneInfo := filepath.Join(prefix, "share", "zoneinfo")
-	if info, err := stat(zoneInfo); err == nil && info.IsDir() {
+	if info, err := stat(zoneInfo); err == nil && info.IsDir() && strings.TrimSpace(getenv("ZONEINFO")) == "" {
 		_ = setenv("ZONEINFO", zoneInfo)
 	}
 }
