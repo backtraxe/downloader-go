@@ -24,11 +24,13 @@ const (
 
 // Post 描述一次下载中单个作品的结果。
 type Post struct {
-	Site   string
-	Author string
-	Title  string
-	Status Status // 可选：播放列表逐 Post 判定；单 Post 时与顶层一致
-	Error  string // 可选：该 Post 的失败原因
+	Site     string
+	WorkID   string
+	AuthorID string
+	Author   string
+	Title    string
+	Status   Status // 可选：播放列表逐 Post 判定；单 Post 时与顶层一致
+	Error    string // 可选：该 Post 的失败原因
 	// Files 仅包含本次调用写入或覆盖的文件；已存在而跳过时不填。
 	Files []string
 }

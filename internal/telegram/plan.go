@@ -2,8 +2,8 @@
 //
 // 与 Python 版 telegram/upload.py 的口径一致：可预览的照片/视频按 10 项
 // 一组发相册，HEIC 与超标大图先转码/压缩成 JPEG，>50MB 视频在有
-// ffmpeg 时压到约 49MB，仍超限或工具缺失则跳过；其余文件按 document
-// 逐个发送。所有外部命令通过 Runner 注入，测试无需联网或安装 ffmpeg。
+// ffmpeg 时按 45MiB 目标切成时间片，仍超限或工具缺失则跳过；其余文件按
+// document 逐个发送。所有外部命令通过 Runner 注入，测试无需联网或安装 ffmpeg。
 package telegram
 
 import (

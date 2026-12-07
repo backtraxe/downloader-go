@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/backtraxe/downloader-go/internal/fsutil"
+	"github.com/backtraxe/downloader-go/internal/history"
 	"github.com/backtraxe/downloader-go/internal/httpclient"
 	"github.com/backtraxe/downloader-go/internal/media"
 	"github.com/backtraxe/downloader-go/internal/result"
@@ -70,10 +71,15 @@ func isNotePageURL(rawURL string) bool {
 	return notePathPattern.MatchString(strings.TrimRight(u.Path, "/"))
 }
 
-// Downloader 是小红书后端的配置与入口。
 type Downloader struct {
 	HTTP    *httpclient.Client
 	DataDir string
+	History *history.Store
+
+	// UserLimit 是单次用户主页批量下载未跳过作品上限；<=0 使用默认 50。
+	UserLimit int
+	// UserPageDelay 是用户作品分页间隔；<=0 使用默认 2 秒。
+	UserPageDelay time.Duration
 
 	// pageMu 保护 lastPageAt，限制进程内连续笔记页请求的节奏。
 	pageMu   sync.Mutex
@@ -180,15 +186,19 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 	}
 
 	tasks := buildTasks(note, dir)
-	counts, files := d.downloadTasks(ctx, tasks, finalURL, force)
+	workKey := history.WorkKey(xhsSite, note.AuthorID, note.ID)
+	counts, files, records := d.downloadTasks(ctx, tasks, workKey, finalURL, force)
 
 	res := result.FromCounts(counts)
+	d.recordHistory(workKey, note, res, records)
 	res.Posts = []result.Post{{
-		Site:   xhsSite,
-		Author: note.Author,
-		Title:  baseTitle,
-		Status: res.Status,
-		Files:  files,
+		Site:     xhsSite,
+		WorkID:   note.ID,
+		AuthorID: note.AuthorID,
+		Author:   note.Author,
+		Title:    baseTitle,
+		Status:   res.Status,
+		Files:    files,
 	}}
 	return res
 }
@@ -311,10 +321,10 @@ func (d *Downloader) waitPage(ctx context.Context) bool {
 	return true
 }
 
-// mediaTask 是一个待下载的媒体直链与目标路径。
 type mediaTask struct {
 	url    string
 	target string
+	role   string
 }
 
 // buildTasks 按 Python 版顺序构造下载任务：
@@ -331,12 +341,14 @@ func buildTasks(note *Note, dir string) []mediaTask {
 			tasks = append(tasks, mediaTask{
 				url:    ensureHTTPS(image.URL),
 				target: filepath.Join(dir, fmt.Sprintf("%03d%s", number, ext)),
+				role:   fmt.Sprintf("image:%03d", number),
 			})
 		}
 		if index < len(note.liveByIndex) && note.liveByIndex[index] != "" {
 			tasks = append(tasks, mediaTask{
 				url:    ensureHTTPS(note.liveByIndex[index]),
 				target: filepath.Join(dir, fmt.Sprintf("%03d.mp4", number)),
+				role:   fmt.Sprintf("live:%03d", number),
 			})
 		}
 	}
@@ -344,6 +356,7 @@ func buildTasks(note *Note, dir string) []mediaTask {
 		tasks = append(tasks, mediaTask{
 			url:    ensureHTTPS(note.VideoURL),
 			target: filepath.Join(dir, "video.mp4"),
+			role:   "video:001",
 		})
 	}
 	return tasks
@@ -358,17 +371,18 @@ const (
 	outcomeFailed
 )
 
-// downloadTasks 以固定并发下载全部任务，结果按任务原始顺序汇总。
-func (d *Downloader) downloadTasks(ctx context.Context, tasks []mediaTask, referer string, force bool) (result.Counts, []string) {
+func (d *Downloader) downloadTasks(ctx context.Context, tasks []mediaTask, workKey, referer string, force bool) (result.Counts, []string, map[string]history.FileRecord) {
 	var counts result.Counts
+	records := make(map[string]history.FileRecord)
 	if len(tasks) == 0 {
-		return counts, nil
+		return counts, nil, records
 	}
 
 	type taskResult struct {
 		index   int
 		outcome outcome
 		saved   string
+		role    string
 	}
 
 	header := mediaHeaders(referer)
@@ -385,8 +399,10 @@ func (d *Downloader) downloadTasks(ctx context.Context, tasks []mediaTask, refer
 		go func() {
 			defer wg.Done()
 			for index := range jobs {
-				got, saved := d.downloadOne(ctx, tasks[index], header, force)
-				results <- taskResult{index: index, outcome: got, saved: saved}
+				got, saved := d.downloadOne(ctx, tasks[index], workKey, header, force)
+				results <- taskResult{
+					index: index, outcome: got, saved: saved, role: tasks[index].role,
+				}
 			}
 		}()
 	}
@@ -410,6 +426,11 @@ func (d *Downloader) downloadTasks(ctx context.Context, tasks []mediaTask, refer
 		case outcomeFailed:
 			counts.Failed++
 		}
+		if item.outcome != outcomeFailed && d.History != nil && item.saved != "" {
+			if record, err := d.History.NewFileRecord(item.role, item.saved); err == nil {
+				records[item.role] = record
+			}
+		}
 	}
 
 	files := make([]string, 0, counts.Downloaded)
@@ -418,16 +439,21 @@ func (d *Downloader) downloadTasks(ctx context.Context, tasks []mediaTask, refer
 			files = append(files, saved[index])
 		}
 	}
-	return counts, files
+	return counts, files, records
 }
 
-// downloadOne 处理单个媒体任务：幂等判断、下载与 HTML 拦截。
-func (d *Downloader) downloadOne(ctx context.Context, task mediaTask, header http.Header, force bool) (outcome, string) {
+// downloadOne 处理单个媒体任务：历史去重、幂等判断、下载与 HTML 拦截。
+func (d *Downloader) downloadOne(ctx context.Context, task mediaTask, workKey string, header http.Header, force bool) (outcome, string) {
 	if !force {
+		if d.History != nil && workKey != "" {
+			if path, ok, err := d.History.ExistingFile(workKey, task.role); err == nil && ok {
+				return outcomeSkipped, path
+			}
+		}
 		// 同一序号已有同类扩展名产物即视为已下载，避免重复链接产生 001_1
 		// 副本；图片与实况视频（001.png / 001.mp4）互不冒充。
-		if _, exists := fsutil.ExistingByStem(task.target); exists {
-			return outcomeSkipped, ""
+		if path, exists := fsutil.ExistingByStem(task.target); exists {
+			return outcomeSkipped, path
 		}
 	}
 	saved, err := d.HTTP.DownloadFile(ctx, task.url, task.target, httpclient.DownloadOptions{
@@ -439,6 +465,41 @@ func (d *Downloader) downloadOne(ctx context.Context, task mediaTask, header htt
 		return outcomeFailed, ""
 	}
 	return outcomeDownloaded, saved
+}
+
+// recordHistory 更新作品历史；失败只告警，不影响下载结果。
+func (d *Downloader) recordHistory(workKey string, note *Note, res result.Result, records map[string]history.FileRecord) {
+	if d.History == nil || workKey == "" {
+		return
+	}
+	now := time.Now().UTC()
+	err := d.History.Update(workKey, func(rec *history.WorkRecord) {
+		rec.Site = xhsSite
+		rec.WorkID = note.ID
+		rec.AuthorID = note.AuthorID
+		rec.Author = note.Author
+		rec.Title = resolveBasename(note)
+		if rec.Files == nil {
+			rec.Files = make(map[string]history.FileRecord)
+		}
+		for role, record := range records {
+			rec.Files[role] = record
+		}
+		rec.LastStatus = string(res.Status)
+		rec.LastError = ""
+		if res.Status == result.Failed {
+			rec.LastError = res.Message
+		}
+		rec.Attempts++
+		rec.LastAttemptAt = now
+		if res.Status == result.Downloaded || res.Status == result.Partial {
+			rec.LastSuccessAt = now
+		}
+		rec.Complete = res.Status != result.Failed && res.Status != result.Partial
+	})
+	if err != nil {
+		slog.Warn("记录下载历史失败", "work", workKey, "error", err)
+	}
 }
 
 // rejectHTML 把防盗链/风控拦截返回的 HTML 响应判为失败（不重试）。

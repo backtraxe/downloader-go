@@ -980,3 +980,104 @@ func TestHandleMessageCountsSkippedSeparatelyFromFailed(t *testing.T) {
 		t.Fatalf("skipped file was counted as failed: %q", replies)
 	}
 }
+
+func TestHandleMessageSplitVideoFailureNotCountedAsComplete(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big.mp4")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(60 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &fakeTelegram{}
+	sendVideoCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/sendMediaGroup"):
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": false, "description": "Bad Request: IMAGE_PROCESS_FAILED",
+			})
+		case strings.HasSuffix(req.URL.Path, "/sendVideo"):
+			sendVideoCalls++
+			w.Header().Set("Content-Type", "application/json")
+			if sendVideoCalls == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok": true, "result": map[string]any{"message_id": 1},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": false, "description": "Bad Request: video invalid",
+			})
+		default:
+			rec.handler(w, req)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	api := &tgapi.Client{Token: "test", BaseURL: srv.URL, HTTP: srv.Client()}
+	var calls [][]string
+	bot := &Bot{
+		API:    api,
+		Config: config.Telegram{AllowedUsers: []int64{1}},
+		Dispatch: func(context.Context, string, bool) result.Result {
+			return result.Result{Status: result.Downloaded, Posts: []result.Post{{Files: []string{big}}}}
+		},
+		Uploader: &Uploader{
+			API:     api,
+			WorkDir: t.TempDir(),
+			Run:     splitRunner(t, &calls, []int64{1 << 20, 1 << 20}),
+		},
+	}
+
+	if err := bot.HandleMessage(context.Background(), message("10", "private", 1, "https://example.com/big")); err != nil {
+		t.Fatal(err)
+	}
+	replies := strings.Join(rec.replies(), "\n")
+	if !strings.Contains(replies, "部分回传成功：1 项已回传，1 项失败") {
+		t.Fatalf("replies=%q", replies)
+	}
+	if strings.Contains(replies, "完成：1 项已回传") {
+		t.Fatalf("misleading completion: %q", replies)
+	}
+}
+
+func TestHandleMessageNoURLDoesNotDeleteIncoming(t *testing.T) {
+	for _, text := range []string{"没有链接", "/force"} {
+		rec := &fakeTelegram{}
+		timers := &timerRecorder{}
+		bot := newFakeBot(t, rec, config.Telegram{
+			AllowedUsers:             []int64{1},
+			ProcessMessageTTLSeconds: intPtr(7),
+			DeleteIncomingMessages:   true,
+		}, func(context.Context, string, bool) result.Result {
+			return result.Result{}
+		})
+		bot.AfterFunc = timers.after
+
+		msg := message("10", "private", 1, text)
+		msg.MessageID = 10
+		if err := bot.HandleMessage(context.Background(), msg); err != nil {
+			t.Fatal(err)
+		}
+		for i := range timers.recorded() {
+			timers.run(i)
+		}
+		for _, id := range rec.deletedIDs() {
+			if id == 10 {
+				t.Fatalf("text %q: incoming message without URL was deleted", text)
+			}
+		}
+		if replies := rec.replies(); len(replies) != 1 || replies[0] != noURLText {
+			t.Fatalf("text %q: replies=%v", text, replies)
+		}
+	}
+}

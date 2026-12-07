@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/backtraxe/downloader-go/internal/history"
 	"github.com/backtraxe/downloader-go/internal/httpclient"
 	"github.com/backtraxe/downloader-go/internal/result"
 )
@@ -92,7 +93,7 @@ func TestParseInitialStateTrailingScript(t *testing.T) {
 func TestParseInitialState(t *testing.T) {
 	html := `<html><script>window.__INITIAL_STATE__ = ` +
 		`{"note":{"noteDetailMap":{"1":{"note":{` +
-		`"noteId":"1","title":"t","desc":"d","user":{"nickname":"u"},` +
+		`"noteId":"1","title":"t","desc":"d","user":{"nickname":"u","userId":"uid-1"},` +
 		`"imageList":[{"urlDefault":"https://x/1.jpg"},{"urlPre":"https://x/2.webp"}]` +
 		`}}}}}</script></html>`
 
@@ -102,6 +103,9 @@ func TestParseInitialState(t *testing.T) {
 	}
 	if note.ID != "1" || note.Title != "t" || note.Desc != "d" || note.Author != "u" {
 		t.Fatalf("unexpected note: %+v", note)
+	}
+	if note.AuthorID != "uid-1" {
+		t.Fatalf("author id=%q", note.AuthorID)
 	}
 	if len(note.Images) != 2 {
 		t.Fatalf("images=%d want 2", len(note.Images))
@@ -305,7 +309,7 @@ func newXSHSite(t *testing.T) *httptest.Server {
 				"noteId": "note1",
 				"title":  "测试标题",
 				"desc":   "描述",
-				"user":   map[string]any{"nickname": "作者"},
+				"user":   map[string]any{"nickname": "作者", "userId": "author1"},
 				"imageList": []any{
 					map[string]any{"urlDefault": serverURL + "/img/1"},
 					map[string]any{"urlPre": serverURL + "/img/2"},
@@ -354,7 +358,7 @@ func TestDownloadWritesNumberedImages(t *testing.T) {
 		t.Fatalf("posts=%d want 1", len(res.Posts))
 	}
 	post := res.Posts[0]
-	if post.Site != "xiaohongshu" || post.Author != "作者" || post.Title != "测试标题" {
+	if post.Site != "xiaohongshu" || post.Author != "作者" || post.Title != "测试标题" || post.AuthorID != "author1" {
 		t.Fatalf("unexpected post: %+v", post)
 	}
 	if len(post.Files) != 2 {
@@ -364,6 +368,52 @@ func TestDownloadWritesNumberedImages(t *testing.T) {
 		if !strings.Contains(file, filepath.Join("download", "xiaohongshu")) {
 			t.Fatalf("file %q not under download/xiaohongshu", file)
 		}
+	}
+}
+func TestDownloadHistoryDedupesAcrossNames(t *testing.T) {
+	server := newXSHSite(t)
+	d := newTestDownloader(t)
+	store := history.Open(d.DataDir)
+	d.History = store
+
+	oldDir := filepath.Join(d.DataDir, "download", "xiaohongshu", "旧作者", "旧标题_note1")
+	if err := os.MkdirAll(oldDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldFile := filepath.Join(oldDir, "001.png")
+	if err := os.WriteFile(oldFile, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.NewFileRecord("image:001", oldFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workKey := history.WorkKey("xiaohongshu", "author1", "note1")
+	record2, err := store.NewFileRecord("image:002", oldFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(workKey, func(rec *history.WorkRecord) {
+		rec.Author = "旧作者"
+		rec.Title = "旧标题"
+		rec.Files["image:001"] = record
+		rec.Files["image:002"] = record2
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res := d.Download(context.Background(), server.URL+"/explore/note1?xsec_token=tok", "a1=abc", false)
+	if res.Status != result.Skipped {
+		t.Fatalf("status=%s message=%s", res.Status, res.Message)
+	}
+	if len(res.Posts) != 1 || res.Posts[0].WorkID != "note1" || res.Posts[0].AuthorID != "author1" {
+		t.Fatalf("post=%+v", res.Posts)
+	}
+	if len(res.Posts[0].Files) != 0 {
+		t.Fatalf("history hit must not re-upload: %v", res.Posts[0].Files)
+	}
+	newDir := filepath.Join(d.DataDir, "download", "xiaohongshu", "作者", "测试标题_note1")
+	if _, err := os.Stat(filepath.Join(newDir, "001.png")); !os.IsNotExist(err) {
+		t.Fatalf("history hit should not write a new file: %v", err)
 	}
 }
 

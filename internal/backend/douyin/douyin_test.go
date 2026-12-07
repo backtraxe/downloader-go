@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/backtraxe/downloader-go/internal/history"
 	"github.com/backtraxe/downloader-go/internal/httpclient"
 	"github.com/backtraxe/downloader-go/internal/result"
 )
@@ -46,7 +47,7 @@ func makeCamelDetail() map[string]any {
 	return map[string]any{
 		"awemeId":    "7666381907030529443",
 		"desc":       "没关系 一个人也能走很远的路。#一个人拍照 #清冷感",
-		"authorInfo": map[string]any{"nickname": "偏等落叶", "uniqueId": "photo_x"},
+		"authorInfo": map[string]any{"nickname": "偏等落叶", "uniqueId": "photo_x", "uid": "author-1"},
 		"images": []any{
 			map[string]any{
 				"downloadUrlList": []any{"https://p3-sign.douyinpic.com/img1.jpg"},
@@ -67,7 +68,7 @@ func makeSnakeDetail() map[string]any {
 	return map[string]any{
 		"aweme_id": "7666381907030529443",
 		"desc":     "旧结构笔记",
-		"author":   map[string]any{"nickname": "旧作者", "unique_id": "old"},
+		"author":   map[string]any{"nickname": "旧作者", "unique_id": "old", "uid": "author-2"},
 		"images": []any{
 			map[string]any{
 				"download_url_list": []any{"http://p3.example.com/old1.jpg"},
@@ -159,6 +160,9 @@ func TestParsePaceF(t *testing.T) {
 	}
 	if aweme.Desc == "" || aweme.Author != "偏等落叶" {
 		t.Fatalf("desc/author: %+v", aweme)
+	}
+	if aweme.AuthorID != "author-1" {
+		t.Fatalf("author id=%q", aweme.AuthorID)
 	}
 	if len(aweme.Images) != 3 {
 		t.Fatalf("images: %+v", aweme.Images)
@@ -343,6 +347,67 @@ func TestDownloadNoteWritesNumberedImages(t *testing.T) {
 	}
 	if len(second.Posts) != 1 || len(second.Posts[0].Files) != 0 {
 		t.Fatalf("skipped files: %+v", second.Posts)
+	}
+}
+func TestDownloadNoteHistoryDedupesAcrossNames(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/note/7666381907030529443":
+			detail := map[string]any{
+				"awemeId":    "7666381907030529443",
+				"desc":       "新标题",
+				"authorInfo": map[string]any{"nickname": "新作者", "uid": "author-1"},
+				"images": []any{
+					map[string]any{"urlList": []any{srv.URL + "/img1.png"}},
+				},
+			}
+			fmt.Fprint(w, makePaceFHTML(detail))
+		case "/img1.png":
+			writePNG(w)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	d := testDownloader(t)
+	store := history.Open(d.DataDir)
+	d.History = store
+	oldDir := filepath.Join(d.DataDir, "download", "douyin", "旧作者", "旧标题_7666381907030529443")
+	if err := os.MkdirAll(oldDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldFile := filepath.Join(oldDir, "001.png")
+	if err := os.WriteFile(oldFile, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.NewFileRecord("image:001", oldFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workKey := history.WorkKey("douyin", "author-1", "7666381907030529443")
+	if err := store.Update(workKey, func(rec *history.WorkRecord) {
+		rec.Author = "旧作者"
+		rec.Title = "旧标题"
+		rec.Files["image:001"] = record
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res := d.DownloadNote(context.Background(), srv.URL+"/note/7666381907030529443", "UIFID=x; ttwid=y", false)
+	if res.Status != result.Skipped {
+		t.Fatalf("status=%s message=%s", res.Status, res.Message)
+	}
+	if len(res.Posts) != 1 || res.Posts[0].WorkID != "7666381907030529443" || res.Posts[0].AuthorID != "author-1" {
+		t.Fatalf("post=%+v", res.Posts)
+	}
+	if len(res.Posts[0].Files) != 0 {
+		t.Fatalf("history hit must not re-upload: %v", res.Posts[0].Files)
+	}
+	newDir := filepath.Join(d.DataDir, "download", "douyin", "新作者", "新标题_7666381907030529443")
+	if _, err := os.Stat(filepath.Join(newDir, "001.png")); !os.IsNotExist(err) {
+		t.Fatalf("history hit should not write a new file: %v", err)
 	}
 }
 

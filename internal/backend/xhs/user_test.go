@@ -1,0 +1,211 @@
+package xhs
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/backtraxe/downloader-go/internal/history"
+	"github.com/backtraxe/downloader-go/internal/result"
+)
+
+func TestDownloadUserPaginatesAndResumes(t *testing.T) {
+	oldAPI, oldNote := xhsUserAPIBase, xhsUserNoteBase
+	t.Cleanup(func() {
+		xhsUserAPIBase, xhsUserNoteBase = oldAPI, oldNote
+	})
+
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/sns/web/v1/user_posted", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"code":    0,
+			"data": map[string]any{
+				"notes": []any{map[string]any{
+					"note_id":    "note1",
+					"xsec_token": "tok",
+				}},
+				"cursor":   "",
+				"has_more": false,
+			},
+		})
+	})
+	mux.HandleFunc("/explore/note1", func(w http.ResponseWriter, r *http.Request) {
+		state := map[string]any{"note": map[string]any{"noteDetailMap": map[string]any{
+			"note1": map[string]any{"note": map[string]any{
+				"noteId": "note1",
+				"title":  "测试标题",
+				"user":   map[string]any{"nickname": "作者", "userId": "author1"},
+				"imageList": []any{
+					map[string]any{"urlDefault": srv.URL + "/img/1"},
+				},
+			}},
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/img/1", func(w http.ResponseWriter, r *http.Request) {
+		writePNG(t, w)
+	})
+	srv = newTLSServer(t, mux)
+	defer srv.Close()
+	xhsUserAPIBase = srv.URL
+	xhsUserNoteBase = srv.URL
+
+	d := newTestDownloader(t)
+	d.History = history.Open(d.DataDir)
+	d.UserLimit = 1
+	d.UserPageDelay = time.Nanosecond
+	// 避免测试中的单篇下载限速等待。
+	d.lastPage = time.Now().Add(-time.Hour)
+	first := d.DownloadUser(context.Background(), "https://www.xiaohongshu.com/user/profile/author1", "a1=abc; web_session=x", false)
+	if first.Status != result.Downloaded || len(first.Posts) != 1 {
+		direct := d.Download(context.Background(), srv.URL+"/explore/note1?xsec_token=tok", "a1=abc; web_session=x", false)
+		t.Fatalf("first=%+v direct=%+v", first, direct)
+	}
+	if len(first.Posts[0].Files) != 1 {
+		t.Fatalf("first files=%v", first.Posts[0].Files)
+	}
+
+	d.lastPage = time.Now().Add(-time.Hour)
+	second := d.DownloadUser(context.Background(), "https://www.xiaohongshu.com/user/profile/author1", "a1=abc; web_session=x", false)
+	if second.Status != result.Skipped || len(second.Posts) != 1 {
+		t.Fatalf("second=%+v", second)
+	}
+	if len(second.Posts[0].Files) != 0 {
+		t.Fatalf("second files=%v", second.Posts[0].Files)
+	}
+}
+
+func TestUserProfileID(t *testing.T) {
+	if !IsUserProfileURL("https://www.xiaohongshu.com/user/profile/abc123?xsec_token=t") {
+		t.Fatal("expected profile URL")
+	}
+	if got := UserProfileID("https://www.xiaohongshu.com/user/profile/abc123?xsec_token=t"); got != "abc123" {
+		t.Fatalf("id=%q", got)
+	}
+	if IsUserProfileURL("https://www.xiaohongshu.com/explore/abc123") {
+		t.Fatal("note URL must not be profile")
+	}
+}
+
+func TestDownloadUserResumesFromCursor(t *testing.T) {
+	oldAPI, oldNote := xhsUserAPIBase, xhsUserNoteBase
+	t.Cleanup(func() {
+		xhsUserAPIBase, xhsUserNoteBase = oldAPI, oldNote
+	})
+
+	var srv *httptest.Server
+	notePage := func(noteID, title, image string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			state := map[string]any{"note": map[string]any{"noteDetailMap": map[string]any{
+				noteID: map[string]any{"note": map[string]any{
+					"noteId": noteID,
+					"title":  title,
+					"user":   map[string]any{"nickname": "作者", "userId": "author1"},
+					"imageList": []any{
+						map[string]any{"urlDefault": srv.URL + image},
+					},
+				}},
+			}}}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, pageHTML(t, state))
+		}
+	}
+	mux := http.NewServeMux()
+	note1Hits := 0
+	mux.HandleFunc("/api/sns/web/v1/user_posted", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("cursor") {
+		case "":
+			// 故意省略 success 字段，验证 code=0 的响应仍按成功处理。
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"notes": []any{
+						map[string]any{"note_id": "note1", "xsec_token": "tok"},
+						map[string]any{"note_id": "note2", "xsec_token": "tok"},
+					},
+					"cursor":   "next",
+					"has_more": true,
+				},
+			})
+		case "next":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"notes":    []any{map[string]any{"note_id": "note3", "xsec_token": "tok"}},
+					"cursor":   "",
+					"has_more": false,
+				},
+			})
+		default:
+			http.Error(w, "unexpected cursor", http.StatusBadRequest)
+		}
+	})
+	mux.HandleFunc("/explore/note1", func(w http.ResponseWriter, r *http.Request) {
+		note1Hits++
+		notePage("note1", "第一篇", "/img/1")(w, r)
+	})
+	mux.HandleFunc("/explore/note2", notePage("note2", "第二篇", "/img/2"))
+	mux.HandleFunc("/explore/note3", notePage("note3", "第三篇", "/img/3"))
+	mux.HandleFunc("/img/1", func(w http.ResponseWriter, r *http.Request) { writePNG(t, w) })
+	mux.HandleFunc("/img/2", func(w http.ResponseWriter, r *http.Request) { writePNG(t, w) })
+	mux.HandleFunc("/img/3", func(w http.ResponseWriter, r *http.Request) { writePNG(t, w) })
+	srv = newTLSServer(t, mux)
+	defer srv.Close()
+	xhsUserAPIBase = srv.URL
+	xhsUserNoteBase = srv.URL
+
+	d := newTestDownloader(t)
+	d.History = history.Open(d.DataDir)
+	d.UserLimit = 1
+	d.UserPageDelay = time.Nanosecond
+	cookie := "a1=abc; web_session=x"
+	profile := "https://www.xiaohongshu.com/user/profile/author1"
+	authorKey := history.AuthorKey("xiaohongshu", "author1")
+
+	d.lastPage = time.Now().Add(-time.Hour)
+	first := d.DownloadUser(context.Background(), profile, cookie, false)
+	if first.Status != result.Downloaded || len(first.Posts) != 1 || first.Posts[0].WorkID != "note1" {
+		t.Fatalf("first=%+v", first)
+	}
+	firstNoteHits := note1Hits
+	cursor, found, err := d.History.GetAuthor(authorKey)
+	if err != nil || !found || cursor.Cursor != "" || !cursor.HasMore {
+		t.Fatalf("cursor=%+v found=%v err=%v", cursor, found, err)
+	}
+
+	d.lastPage = time.Now().Add(-time.Hour)
+	second := d.DownloadUser(context.Background(), profile, cookie, false)
+	if second.Status != result.Downloaded || len(second.Posts) != 2 {
+		t.Fatalf("second=%+v", second)
+	}
+	if second.Posts[0].WorkID != "note1" || len(second.Posts[0].Files) != 0 ||
+		second.Posts[1].WorkID != "note2" || len(second.Posts[1].Files) != 1 {
+		t.Fatalf("second posts=%+v", second.Posts)
+	}
+	if note1Hits != firstNoteHits {
+		t.Fatalf("history hit should skip note page: before=%d after=%d", firstNoteHits, note1Hits)
+	}
+	cursor, found, err = d.History.GetAuthor(authorKey)
+	if err != nil || !found || cursor.Cursor != "next" || !cursor.HasMore {
+		t.Fatalf("second cursor=%+v found=%v err=%v", cursor, found, err)
+	}
+
+	d.lastPage = time.Now().Add(-time.Hour)
+	third := d.DownloadUser(context.Background(), profile, cookie, false)
+	if third.Status != result.Downloaded || len(third.Posts) != 1 || third.Posts[0].WorkID != "note3" {
+		t.Fatalf("third=%+v", third)
+	}
+	cursor, found, err = d.History.GetAuthor(authorKey)
+	if err != nil || !found || cursor.Cursor != "" || cursor.HasMore {
+		t.Fatalf("final cursor=%+v found=%v err=%v", cursor, found, err)
+	}
+}

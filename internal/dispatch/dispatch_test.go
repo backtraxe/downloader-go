@@ -195,11 +195,48 @@ func TestDispatchDouyinNonNoteURLFallsThroughToYTDLP(t *testing.T) {
 		YTDLP:   okHandler("ytdlp", &calls),
 		Generic: okHandler("generic", &calls),
 	}}
-	if got := d.Dispatch(context.Background(), "https://www.douyin.com/user/abc", false); got.Status != result.Downloaded {
+	if got := d.Dispatch(context.Background(), "https://www.douyin.com/discover", false); got.Status != result.Downloaded {
 		t.Fatalf("%+v", got)
 	}
 	if len(calls) != 1 || calls[0] != "ytdlp" {
 		t.Fatalf("%v", calls)
+	}
+}
+func TestDispatchDouyinUserProfile(t *testing.T) {
+	dir := t.TempDir()
+	writeCookie(t, dir, "douyin", "UIFID=u; ttwid=t")
+	var gotURL, gotCookie string
+	d := &Dispatcher{DataDir: dir, Handlers: Handlers{
+		DouyinUser: func(_ context.Context, url, cookie string, _ bool) result.Result {
+			gotURL, gotCookie = url, cookie
+			return result.Result{Status: result.Downloaded}
+		},
+	}}
+	res := d.Dispatch(context.Background(), "https://www.douyin.com/user/sec-1", false)
+	if res.Status != result.Downloaded {
+		t.Fatalf("%+v", res)
+	}
+	if gotURL != "https://www.douyin.com/user/sec-1" || gotCookie != "UIFID=u; ttwid=t" {
+		t.Fatalf("url=%q cookie=%q", gotURL, gotCookie)
+	}
+}
+
+func TestDispatchXHSUserProfile(t *testing.T) {
+	dir := t.TempDir()
+	writeCookie(t, dir, "xiaohongshu", "a1=abc; web_session=x")
+	var gotURL, gotCookie string
+	d := &Dispatcher{DataDir: dir, Handlers: Handlers{
+		XHSUser: func(_ context.Context, url, cookie string, _ bool) result.Result {
+			gotURL, gotCookie = url, cookie
+			return result.Result{Status: result.Downloaded}
+		},
+	}}
+	res := d.Dispatch(context.Background(), "https://www.xiaohongshu.com/user/profile/author1", false)
+	if res.Status != result.Downloaded {
+		t.Fatalf("%+v", res)
+	}
+	if gotURL != "https://www.xiaohongshu.com/user/profile/author1" || gotCookie != "a1=abc; web_session=x" {
+		t.Fatalf("url=%q cookie=%q", gotURL, gotCookie)
 	}
 }
 
@@ -284,7 +321,7 @@ func TestDispatchYTDLPRouteExpandsShortLinks(t *testing.T) {
 func TestDispatchDouyinFallthroughUsesResolvedURL(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Host == "v.douyin.com" {
-			http.Redirect(w, r, "http://www.douyin.com/user/someone", http.StatusFound)
+			http.Redirect(w, r, "http://www.douyin.com/discover", http.StatusFound)
 			return
 		}
 		w.Write([]byte("ok"))
@@ -305,7 +342,7 @@ func TestDispatchDouyinFallthroughUsesResolvedURL(t *testing.T) {
 	if got := d.Dispatch(context.Background(), "http://v.douyin.com/short", false); got.Status != result.Downloaded {
 		t.Fatalf("%+v", got)
 	}
-	if want := "http://www.douyin.com/user/someone"; gotURL != want {
+	if want := "http://www.douyin.com/discover"; gotURL != want {
 		t.Fatalf("url=%q want %q", gotURL, want)
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/backtraxe/downloader-go/internal/config"
 	"github.com/backtraxe/downloader-go/internal/logging"
+	"github.com/backtraxe/downloader-go/internal/progress"
 	"github.com/backtraxe/downloader-go/internal/result"
 	"github.com/backtraxe/downloader-go/internal/tgapi"
 	"github.com/backtraxe/downloader-go/internal/urlutil"
@@ -214,7 +215,10 @@ func (b *Bot) HandleMessage(ctx context.Context, msg tgapi.Message) error {
 
 	for _, link := range urls {
 		// 单条链接 = 一个请求：下载与上传日志共享同一 [rXXXXXXX] ID。
-		reqCtx, _ := logging.WithRequest(ctx)
+		baseCtx, _ := logging.WithRequest(ctx)
+		reqCtx := progress.WithReporter(baseCtx, func(message string) {
+			_ = b.reply(baseCtx, chatID, message)
+		})
 		slog.InfoContext(reqCtx, "收到链接", "link", link)
 		if err := b.reply(reqCtx, chatID, "开始下载："+link); err != nil {
 			return err
@@ -267,10 +271,13 @@ func (b *Bot) HandleMessage(ctx context.Context, msg tgapi.Message) error {
 			skippedPaths = append(skippedPaths, skippedFiles...)
 			if err != nil {
 				// skipped 是超限等明确未发送项，不应计入失败；其余才是
-				// 本次未回传（出错或未尝试）的文件数。
-				if notSent := len(post.Files) - n - len(skippedFiles); notSent > 0 {
-					failed += notSent
+				// 本次未回传（出错或未尝试）的文件数。切分后 n 是输出片段数，
+				// 可能大于源文件数，此时至少记 1 个失败，避免误报“完成”。
+				notSent := len(post.Files) - n - len(skippedFiles)
+				if notSent < 1 {
+					notSent = 1
 				}
+				failed += notSent
 				if replyErr := b.reply(reqCtx, chatID, "上传失败："+err.Error()); replyErr != nil {
 					return replyErr
 				}

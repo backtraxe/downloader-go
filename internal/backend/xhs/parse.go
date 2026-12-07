@@ -50,6 +50,7 @@ type Note struct {
 	ID       string
 	Title    string
 	Desc     string
+	AuthorID string
 	Author   string
 	Images   []Image
 	VideoURL string
@@ -304,8 +305,11 @@ func ParseInitialState(html string) (*Note, error) {
 			Title  string `json:"title"`
 			Desc   string `json:"desc"`
 			User   struct {
-				Nickname string `json:"nickname"`
-				NickName string `json:"nickName"`
+				Nickname    string `json:"nickname"`
+				NickName    string `json:"nickName"`
+				UserID      string `json:"userId"`
+				UserIDSnake string `json:"user_id"`
+				ID          string `json:"id"`
 			} `json:"user"`
 			ImageList []rawImage `json:"imageList"`
 			Video     *rawVideo  `json:"video"`
@@ -317,12 +321,19 @@ func ParseInitialState(html string) (*Note, error) {
 	if err := json.Unmarshal(detail, &entry); err != nil {
 		return nil, fmt.Errorf("xhs: decode note detail: %w", err)
 	}
-
+	authorID := entry.Note.User.UserID
+	if authorID == "" {
+		authorID = entry.Note.User.UserIDSnake
+	}
+	if authorID == "" {
+		authorID = entry.Note.User.ID
+	}
 	note := &Note{
-		ID:     key,
-		Title:  entry.Note.Title,
-		Desc:   entry.Note.Desc,
-		Author: entry.Note.User.Nickname,
+		ID:       key,
+		Title:    entry.Note.Title,
+		Desc:     entry.Note.Desc,
+		AuthorID: authorID,
+		Author:   entry.Note.User.Nickname,
 	}
 	if note.ID == "" {
 		note.ID = entry.Note.NoteID

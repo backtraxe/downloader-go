@@ -211,3 +211,22 @@ func TestRunUploadPlaceholderConfig(t *testing.T) {
 		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
 	}
 }
+
+func TestEnvHelpers(t *testing.T) {
+	t.Setenv("DOWNLOADER_TEST_LIMIT", "12")
+	if got := envInt("DOWNLOADER_TEST_LIMIT", 50); got != 12 {
+		t.Fatalf("envInt=%d", got)
+	}
+	t.Setenv("DOWNLOADER_TEST_LIMIT", "0")
+	if got := envInt("DOWNLOADER_TEST_LIMIT", 50); got != 50 {
+		t.Fatalf("envInt zero=%d", got)
+	}
+	t.Setenv("DOWNLOADER_TEST_DELAY", "250ms")
+	if got := envDuration("DOWNLOADER_TEST_DELAY", time.Second); got != 250*time.Millisecond {
+		t.Fatalf("envDuration=%s", got)
+	}
+	t.Setenv("DOWNLOADER_TEST_DELAY", "bad")
+	if got := envDuration("DOWNLOADER_TEST_DELAY", time.Second); got != time.Second {
+		t.Fatalf("envDuration invalid=%s", got)
+	}
+}

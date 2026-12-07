@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -23,10 +25,10 @@ const (
 	maxUploadBytes = 50 << 20
 	// maxPhotoBytes 是 Telegram photo 的上限，超过改按 document 发送。
 	maxPhotoBytes = 10 << 20
-	// videoTargetBytes 是视频压缩目标（给封装开销留 1MB 余量）。
-	videoTargetBytes = 49 << 20
-	// audioBitrate 固定音轨码率，从视频码率预算中扣除。
-	audioBitrate = 96_000
+	// videoSplitTargetBytes 是大视频时间片的目标体积（45MiB，给封装留余量）。
+	videoSplitTargetBytes = 45 << 20
+	// videoSplitMaxDepth 限制超限片段递归细分的次数。
+	videoSplitMaxDepth = 3
 	// maxPhotoDimSum 是照片宽高像素和的预览上限，超出先等比缩小。
 	maxPhotoDimSum = 10000
 	// maxPhotoAspectRatio 是 Telegram 照片的宽高比上限（长边/短边）。
@@ -35,7 +37,7 @@ const (
 	maxPhotoCompressRounds = 8
 	// photoScaleFactor 是每轮缩放比例。
 	photoScaleFactor = 0.85
-	// ffmpegProgressLogInterval 限制视频压缩进度日志频率。
+	// ffmpegProgressLogInterval 限制视频切分进度日志频率。
 	ffmpegProgressLogInterval = 5 * time.Second
 )
 
@@ -224,39 +226,52 @@ func (u *Uploader) compressPhoto(ctx context.Context, path string, format media.
 	return "", false
 }
 
-// CompressVideo 用 ffmpeg 把视频压到约 targetBytes。
+// SplitVideo 按 45MiB 目标体积把大视频切成可播放的时间片。
 //
-// 先用 ffprobe 读取时长（秒），按 (targetBytes*8/duration) - 96kbps 计算
-// 视频码率，下限 200kbps；输出到 WorkDir 的 .mp4。ffprobe/ffmpeg 缺失、
-// 时长无法解析或执行失败都返回 error，调用方据此跳过该文件。返回值是
-// 临时产物，由调用方负责删除。
-func (u *Uploader) CompressVideo(ctx context.Context, path string, targetBytes int64) (out string, retErr error) {
+// 先用 ffprobe 读取时长，按文件体积估算每片秒数；ffmpeg 使用流复制
+// （不压缩）和 segment muxer 在关键帧处切分。每个产物都会检查大小，
+// 超过 Telegram 50MiB 限制的片段会用更短时长继续细分。
+func (u *Uploader) SplitVideo(ctx context.Context, path string, targetBytes int64) (segments []string, retErr error) {
 	started := time.Now()
 	if targetBytes <= 0 {
-		targetBytes = videoTargetBytes
+		targetBytes = videoSplitTargetBytes
 	}
 	inputSize := int64(0)
 	if info, statErr := os.Stat(path); statErr == nil {
 		inputSize = info.Size()
 	}
-	slog.InfoContext(ctx, "开始压缩视频",
+	slog.InfoContext(ctx, "开始切分视频",
 		"path", path, "size", inputSize, "target", targetBytes)
 	success := false
 	defer func() {
 		cost := time.Since(started).Round(time.Millisecond)
 		if retErr != nil {
-			slog.WarnContext(ctx, "视频压缩失败", "path", path, "error", retErr, "cost", cost)
+			slog.WarnContext(ctx, "视频切分失败", "path", path, "error", retErr, "cost", cost)
 			return
 		}
 		if success {
-			outputSize := int64(0)
-			if info, statErr := os.Stat(out); statErr == nil {
-				outputSize = info.Size()
-			}
-			slog.InfoContext(ctx, "视频压缩完成",
-				"path", path, "output", out, "size", outputSize, "cost", cost)
+			slog.InfoContext(ctx, "视频切分完成",
+				"path", path, "segments", len(segments), "cost", cost)
 		}
 	}()
+
+	segments, retErr = u.splitVideo(ctx, path, targetBytes, 0)
+	success = retErr == nil
+	return segments, retErr
+}
+
+// splitVideo 执行一次时间片切分，并递归细分超过 50MiB 的产物。
+func (u *Uploader) splitVideo(ctx context.Context, path string, targetBytes int64, depth int) ([]string, error) {
+	if targetBytes <= 0 {
+		targetBytes = videoSplitTargetBytes
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("telegram: stat %s: %w", path, err)
+	}
+	if info.Size() == 0 {
+		return nil, fmt.Errorf("telegram: 视频为空: %s", path)
+	}
 
 	probe := u.FFprobe
 	if probe == "" {
@@ -269,31 +284,29 @@ func (u *Uploader) CompressVideo(ctx context.Context, path string, targetBytes i
 		path,
 	)
 	if err != nil {
-		return "", fmt.Errorf("telegram: ffprobe %s: %w%s", path, err, stderrSuffix(stderr))
+		return nil, fmt.Errorf("telegram: ffprobe %s: %w%s", path, err, stderrSuffix(stderr))
 	}
 	duration, err := strconv.ParseFloat(strings.TrimSpace(string(stdout)), 64)
 	if err != nil || duration <= 0 {
-		return "", fmt.Errorf("telegram: ffprobe %s: invalid duration %q", path, strings.TrimSpace(string(stdout)))
-	}
-	bitrate := int64(float64(targetBytes)*8/duration) - audioBitrate
-	if bitrate < 200_000 {
-		bitrate = 200_000
+		return nil, fmt.Errorf("telegram: ffprobe %s: invalid duration %q", path, strings.TrimSpace(string(stdout)))
 	}
 	totalDuration := time.Duration(duration * float64(time.Second))
-	slog.InfoContext(ctx, "视频压缩参数",
-		"path", path, "duration", totalDuration, "video_bitrate", bitrate)
-
-	out, err = u.workFile(path, ".mp4")
-	if err != nil {
-		return "", err
+	segmentSeconds := float64(targetBytes) * duration / float64(info.Size())
+	if segmentSeconds < 0.05 {
+		segmentSeconds = 0.05
 	}
-	removeOnFailure := true
-	defer func() {
-		if removeOnFailure {
-			_ = os.Remove(out)
-		}
-	}()
+	slog.InfoContext(ctx, "视频切分参数",
+		"path", path, "duration", totalDuration, "size", info.Size(),
+		"segment_seconds", segmentSeconds, "depth", depth)
 
+	// workFile 使用固定安全前缀，避免源文件名中的 []、*、? 被
+	// filepath.Glob 当成元字符，导致片段枚举或清理失败。
+	placeholder, err := u.workFile("", ".mp4")
+	if err != nil {
+		return nil, err
+	}
+	pattern := strings.TrimSuffix(placeholder, filepath.Ext(placeholder)) + "_%03d.mp4"
+	globPattern := strings.TrimSuffix(pattern, "%03d.mp4") + "*.mp4"
 	reporter := &ffmpegProgressReporter{
 		ctx: ctx, path: path, total: totalDuration, last: time.Now(),
 	}
@@ -302,21 +315,76 @@ func (u *Uploader) CompressVideo(ctx context.Context, path string, targetBytes i
 		"-progress", "pipe:1",
 		"-y",
 		"-i", path,
-		"-c:v", "libx264",
-		"-b:v", strconv.FormatInt(bitrate, 10),
-		"-c:a", "aac",
-		"-b:a", "96k",
-		out,
+		"-map", "0:v:0", "-map", "0:a:0?",
+		"-c", "copy",
+		"-f", "segment",
+		"-segment_time", strconv.FormatFloat(segmentSeconds, 'f', 3, 64),
+		"-reset_timestamps", "1",
+		pattern,
 	}
 	if err := u.runFFmpegWithProgress(ctx, args, totalDuration, reporter.report); err != nil {
-		return "", err
+		cleanupSplitFiles(globPattern, nil)
+		return nil, err
 	}
-	if _, err := os.Stat(out); err != nil {
-		return "", fmt.Errorf("telegram: ffmpeg produced no output: %w", err)
+
+	matches, err := filepath.Glob(globPattern)
+	if err != nil {
+		return nil, fmt.Errorf("telegram: 枚举切分产物: %w", err)
 	}
-	removeOnFailure = false
-	success = true
-	return out, nil
+	sort.Strings(matches)
+	segments := make([]string, 0, len(matches))
+	for _, match := range matches {
+		segmentInfo, statErr := os.Stat(match)
+		if statErr == nil && segmentInfo.Size() > 0 {
+			segments = append(segments, match)
+			continue
+		}
+		_ = os.Remove(match)
+	}
+	if len(segments) == 0 {
+		return nil, errors.New("telegram: ffmpeg 未生成视频片段")
+	}
+
+	final := make([]string, 0, len(segments))
+	cleanup := func() {
+		cleanupSplitFiles(globPattern, final)
+	}
+	for _, segment := range segments {
+		segmentInfo, statErr := os.Stat(segment)
+		if statErr != nil {
+			cleanup()
+			return nil, fmt.Errorf("telegram: stat 切分片段 %s: %w", segment, statErr)
+		}
+		if segmentInfo.Size() <= maxUploadBytes {
+			final = append(final, segment)
+			continue
+		}
+		if depth >= videoSplitMaxDepth {
+			cleanup()
+			return nil, fmt.Errorf("telegram: 切分片段 %s 仍超过 %d 字节", segment, maxUploadBytes)
+		}
+		slog.InfoContext(ctx, "片段超过大小限制，继续细分",
+			"path", segment, "size", segmentInfo.Size(), "depth", depth+1)
+		sub, err := u.splitVideo(ctx, segment, targetBytes/2, depth+1)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		_ = os.Remove(segment)
+		final = append(final, sub...)
+	}
+	return final, nil
+}
+
+// cleanupSplitFiles 清理切分产物；final 中的文件也属于本轮临时产物。
+func cleanupSplitFiles(globPattern string, final []string) {
+	matches, _ := filepath.Glob(globPattern)
+	for _, path := range matches {
+		_ = os.Remove(path)
+	}
+	for _, path := range final {
+		_ = os.Remove(path)
+	}
 }
 
 // run 执行外部命令；Run 为空时用 exec.CommandContext。
@@ -354,7 +422,7 @@ type ffmpegProgress struct {
 	End     bool
 }
 
-// ffmpegProgressReporter 按固定间隔输出压缩进度，避免刷屏。
+// ffmpegProgressReporter 按固定间隔输出切分进度，避免刷屏。
 type ffmpegProgressReporter struct {
 	ctx   context.Context
 	path  string
@@ -382,13 +450,13 @@ func (r *ffmpegProgressReporter) report(p ffmpegProgress) {
 	if p.Size > 0 {
 		attrs = append(attrs, "size", p.Size)
 	}
-	slog.InfoContext(r.ctx, "视频压缩中", attrs...)
+	slog.InfoContext(r.ctx, "视频切分中", attrs...)
 }
 
 // runFFmpegWithProgress 执行 ffmpeg，并在生产环境下实时读取 -progress。
 
 // 测试注入 Runner 时仍走同一解析逻辑；生产环境从 stdout 流式读取，避免
-// 长视频压缩期间没有任何输出。
+// 长视频切分期间没有任何输出。
 func (u *Uploader) runFFmpegWithProgress(ctx context.Context, args []string, total time.Duration, onProgress func(ffmpegProgress)) error {
 	ffmpeg := u.FFmpeg
 	if ffmpeg == "" {

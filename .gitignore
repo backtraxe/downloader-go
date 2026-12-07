@@ -2,6 +2,7 @@
 /download/
 /cookies/
 /config.json
+/history.db
 *.part
 
 # 构建产物

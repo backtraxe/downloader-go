@@ -5,6 +5,8 @@ go 1.27
 require (
 	github.com/PuerkitoBio/goquery v1.13.0
 	github.com/refraction-networking/utls v1.8.2
+	github.com/tamnd/xiaohongshu-cli v0.2.0
+	go.etcd.io/bbolt v1.5.1
 	golang.org/x/image v0.47.0
 	golang.org/x/net v0.62.0
 )

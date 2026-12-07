@@ -483,3 +483,45 @@ func TestSendWithOptionsReportsPartialSentOnFallbackError(t *testing.T) {
 		t.Fatalf("sent=%d skipped=%v err=%v, want sent=1 skipped=0", sent, skipped, err)
 	}
 }
+func TestSendSplitsLargeVideo(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big.mp4")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(60 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &uploadRecorder{}
+	srv := httptest.NewServer(http.HandlerFunc(rec.handler))
+	defer srv.Close()
+
+	var calls [][]string
+	u := &Uploader{
+		API:     &tgapi.Client{Token: "test", BaseURL: srv.URL, HTTP: srv.Client()},
+		WorkDir: t.TempDir(),
+		Run:     splitRunner(t, &calls, []int64{1 << 20, 1 << 20}),
+	}
+	sent, skipped, err := u.Send(context.Background(), "123", result.Post{
+		Site: "douyin", Author: "甲", Title: "大视频", Files: []string{big},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent != 2 || len(skipped) != 0 {
+		t.Fatalf("sent=%d skipped=%v", sent, skipped)
+	}
+	if len(rec.albums) != 1 || len(rec.albums[0]) != 2 {
+		t.Fatalf("albums=%v", rec.albums)
+	}
+	for _, item := range rec.albums[0] {
+		if item.Type != "video" {
+			t.Fatalf("segment type=%q", item.Type)
+		}
+	}
+}

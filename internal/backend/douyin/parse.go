@@ -52,6 +52,7 @@ type Pair struct {
 type Aweme struct {
 	ID       string
 	Desc     string
+	AuthorID string
 	Author   string
 	Images   []Image
 	VideoURL string
@@ -264,9 +265,10 @@ func awemeFromDetail(detail map[string]any) *Aweme {
 		return &Aweme{}
 	}
 	aweme := &Aweme{
-		ID:     firstString(detail, "aweme_id", "awemeId"),
-		Desc:   firstString(detail, "desc"),
-		Author: extractAuthor(detail),
+		ID:       firstString(detail, "aweme_id", "awemeId"),
+		Desc:     firstString(detail, "desc"),
+		AuthorID: extractAuthorID(detail),
+		Author:   extractAuthor(detail),
 	}
 	images, _ := detail["images"].([]any)
 	for _, raw := range images {
@@ -300,11 +302,16 @@ func extractAuthor(detail map[string]any) string {
 	return firstString(author, "nickname", "uniqueId", "unique_id")
 }
 
-// extractImageURL 从单张图片对象取直链，优先无水印最高档。
-//
-// downloadUrlList 实际是 ~tplv-dy-water-* 水印流水线，urlList 才是
-// 无水印版；含 dy-water 的条目一律跳过。无水印候选里 jpeg 优先于 webp，
-// 同格式时 downloadUrlList 优先于 urlList；全部含水印时才退回首个合法
+// extractAuthorID 取作者稳定 ID：authorInfo（新版）或 author（旧版）。
+// 优先 uid/id，其次 sec_uid/secUid；字段缺失时返回空串，由调用方回退。
+func extractAuthorID(detail map[string]any) string {
+	author, _ := detail["authorInfo"].(map[string]any)
+	if author == nil {
+		author, _ = detail["author"].(map[string]any)
+	}
+	return firstString(author, "uid", "id", "sec_uid", "secUid", "user_id", "userId")
+}
+
 // URL（宁可带水印也不漏图）。
 func extractImageURL(img map[string]any) string {
 	var ordered []string

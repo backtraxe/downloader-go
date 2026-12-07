@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"log/slog"
@@ -296,77 +297,151 @@ func TestPreparePhotoDowngradeLogsReason(t *testing.T) {
 	}
 }
 
-func TestCompressVideoArgs(t *testing.T) {
-	dir := t.TempDir()
-	src := filepath.Join(dir, "v.mp4")
-	if err := os.WriteFile(src, []byte("video"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var calls [][]string
-	u := &Uploader{FFprobe: "ffprobe", FFmpeg: "ffmpeg", WorkDir: t.TempDir(), Run: recordingRunner(t, &calls)}
-	out, err := u.CompressVideo(context.Background(), src, videoTargetBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasSuffix(out, ".mp4") {
-		t.Fatalf("out=%s", out)
-	}
-	if len(calls) != 2 {
-		t.Fatalf("calls=%v", calls)
-	}
-	probe := joinCall(calls[0])
-	if !strings.Contains(probe, "ffprobe") || !strings.Contains(probe, "format=duration") {
-		t.Fatalf("probe args: %s", probe)
-	}
-	ffmpeg := joinCall(calls[1])
-	for _, want := range []string{"-y", "-i", "-c:v libx264", "-b:v 41008179", "-c:a aac", "-b:a 96k"} {
-		if !strings.Contains(ffmpeg, want) {
-			t.Fatalf("ffmpeg args %q missing %q", ffmpeg, want)
+func splitRunner(t *testing.T, calls *[][]string, sizes []int64) Runner {
+	t.Helper()
+	return func(_ context.Context, name string, args ...string) ([]byte, []byte, error) {
+		*calls = append(*calls, append([]string{name}, args...))
+		if name == "ffprobe" {
+			return []byte("120.0\n"), nil, nil
 		}
+		pattern := args[len(args)-1]
+		prefix := strings.TrimSuffix(pattern, "%03d.mp4")
+		for i, size := range sizes {
+			path := fmt.Sprintf("%s%03d.mp4", prefix, i)
+			f, err := os.Create(path)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := f.Truncate(size); err != nil {
+				f.Close()
+				return nil, nil, err
+			}
+			if err := f.Close(); err != nil {
+				return nil, nil, err
+			}
+		}
+		return []byte("progress=end\n"), nil, nil
 	}
 }
 
-func TestCompressVideoBitrateFloor(t *testing.T) {
+func TestSplitVideoCreatesPlayableSegments(t *testing.T) {
 	dir := t.TempDir()
-	src := filepath.Join(dir, "v.mp4")
-	if err := os.WriteFile(src, []byte("video"), 0o600); err != nil {
+	src := filepath.Join(dir, "[Live] v.mp4")
+	f, err := os.Create(src)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := f.Truncate(100 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
 	var calls [][]string
 	u := &Uploader{
 		FFprobe: "ffprobe",
 		FFmpeg:  "ffmpeg",
 		WorkDir: t.TempDir(),
-		Run: func(_ context.Context, name string, args ...string) ([]byte, []byte, error) {
-			calls = append(calls, append([]string{name}, args...))
-			if name == "ffprobe" {
-				return []byte("1000000\n"), nil, nil
-			}
-			return nil, nil, os.WriteFile(args[len(args)-1], []byte("out"), 0o600)
-		},
+		Run:     splitRunner(t, &calls, []int64{1 << 20, 1 << 20}),
 	}
-	if _, err := u.CompressVideo(context.Background(), src, videoTargetBytes); err != nil {
+	segments, err := u.SplitVideo(context.Background(), src, videoSplitTargetBytes)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(joinCall(calls[1]), "-b:v 200000") {
+	if len(segments) != 2 {
+		t.Fatalf("segments=%v", segments)
+	}
+	if len(calls) != 2 {
 		t.Fatalf("calls=%v", calls)
+	}
+	ffmpeg := joinCall(calls[1])
+	for _, want := range []string{"-c copy", "-f segment", "-segment_time", "-reset_timestamps 1"} {
+		if !strings.Contains(ffmpeg, want) {
+			t.Fatalf("ffmpeg args %q missing %q", ffmpeg, want)
+		}
+	}
+	if strings.Contains(ffmpeg, "libx264") || strings.Contains(ffmpeg, "-b:v") {
+		t.Fatalf("split must not re-encode: %s", ffmpeg)
 	}
 }
 
-func TestCompressVideoBadDuration(t *testing.T) {
+func TestSplitVideoReSplitsOversizedSegment(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "v.mp4")
+	f, err := os.Create(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(100 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ffmpegCalls := 0
+	u := &Uploader{
+		FFprobe: "ffprobe",
+		FFmpeg:  "ffmpeg",
+		WorkDir: t.TempDir(),
+		Run: func(_ context.Context, name string, args ...string) ([]byte, []byte, error) {
+			if name == "ffprobe" {
+				return []byte("120.0\n"), nil, nil
+			}
+			ffmpegCalls++
+			pattern := args[len(args)-1]
+			prefix := strings.TrimSuffix(pattern, "%03d.mp4")
+			sizes := []int64{1 << 20, 1 << 20}
+			if ffmpegCalls == 1 {
+				sizes = []int64{60 << 20}
+			}
+			for i, size := range sizes {
+				path := fmt.Sprintf("%s%03d.mp4", prefix, i)
+				f, err := os.Create(path)
+				if err != nil {
+					return nil, nil, err
+				}
+				if err := f.Truncate(size); err != nil {
+					f.Close()
+					return nil, nil, err
+				}
+				if err := f.Close(); err != nil {
+					return nil, nil, err
+				}
+			}
+			return []byte("progress=end\n"), nil, nil
+		},
+	}
+	segments, err := u.SplitVideo(context.Background(), src, videoSplitTargetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(segments) != 2 || ffmpegCalls != 2 {
+		t.Fatalf("segments=%v ffmpegCalls=%d", segments, ffmpegCalls)
+	}
+	for _, segment := range segments {
+		info, err := os.Stat(segment)
+		if err != nil || info.Size() > maxUploadBytes {
+			t.Fatalf("segment %s size=%v err=%v", segment, info.Size(), err)
+		}
+	}
+}
+
+func TestSplitVideoBadDuration(t *testing.T) {
 	u := &Uploader{FFprobe: "ffprobe", FFmpeg: "ffmpeg", Run: func(context.Context, string, ...string) ([]byte, []byte, error) {
 		return []byte("not-a-number\n"), nil, nil
 	}}
-	if _, err := u.CompressVideo(context.Background(), "v.mp4", videoTargetBytes); err == nil {
+	if _, err := u.SplitVideo(context.Background(), "v.mp4", videoSplitTargetBytes); err == nil {
 		t.Fatal("want error")
 	}
 }
 
-func TestCompressVideoMissingTools(t *testing.T) {
+func TestSplitVideoMissingTools(t *testing.T) {
 	u := &Uploader{FFprobe: "ffprobe", FFmpeg: "ffmpeg", Run: func(context.Context, string, ...string) ([]byte, []byte, error) {
 		return nil, nil, errors.New("executable file not found")
 	}}
-	if _, err := u.CompressVideo(context.Background(), "v.mp4", videoTargetBytes); err == nil {
+	if _, err := u.SplitVideo(context.Background(), "v.mp4", videoSplitTargetBytes); err == nil {
 		t.Fatal("want error")
 	}
 }
@@ -452,14 +527,14 @@ func TestFFmpegProgressReporterLogs(t *testing.T) {
 		Speed:   "2.0x",
 	})
 	out := logs.String()
-	for _, want := range []string{"视频压缩中", "progress=50.0%", "speed=2.0x", "size=123"} {
+	for _, want := range []string{"视频切分中", "progress=50.0%", "speed=2.0x", "size=123"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("log %q missing %q", out, want)
 		}
 	}
 }
 
-func TestCompressVideoLogsStartAndCost(t *testing.T) {
+func TestSplitVideoLogsStartAndCost(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(logging.New(&logs, slog.LevelInfo))
@@ -477,11 +552,11 @@ func TestCompressVideoLogsStartAndCost(t *testing.T) {
 		WorkDir: t.TempDir(),
 		Run:     recordingRunner(t, &calls),
 	}
-	if _, err := u.CompressVideo(context.Background(), src, videoTargetBytes); err != nil {
+	if _, err := u.SplitVideo(context.Background(), src, videoSplitTargetBytes); err != nil {
 		t.Fatal(err)
 	}
 	out := logs.String()
-	for _, want := range []string{"开始压缩视频", "视频压缩参数", "视频压缩完成", "cost="} {
+	for _, want := range []string{"开始切分视频", "视频切分参数", "视频切分完成", "cost="} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("log %q missing %q", out, want)
 		}

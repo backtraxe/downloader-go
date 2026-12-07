@@ -48,9 +48,9 @@ func (u *Uploader) Send(ctx context.Context, chatID string, post result.Post) (s
 // SendWithOptions 上传 post.Files 并返回成功文件数与被跳过的本地路径。
 //
 // 照片先经 PreparePhoto：需转码且成功的进相册，失败的原样按 document
-// 发送。视频超过 50MB 时尝试压到约 49MB，压缩失败或仍超限则加入
-// skipped。其余文件逐个按 document 发送。相册每组由 CaptionIndex 指定的
-// 一项带 BuildCaption 生成的说明。
+// 发送。视频超过 50MB 时按 45MiB 目标切成可播放时间片，切分失败或片段
+// 仍超限则加入 skipped。其余文件逐个按 document 发送。相册每组由
+// CaptionIndex 指定的一项带 BuildCaption 生成的说明。
 func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post result.Post, opts SendOptions) (sent int, skipped []string, err error) {
 	skipped = []string{}
 	if u.API == nil {
@@ -100,31 +100,31 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 			}
 			media = append(media, FileInfo{Path: prepared, Size: info.Size(), Kind: Photo})
 		case Video:
-			sendPath := path
 			if info.Size() > maxUploadBytes {
-				compressed, compressErr := u.CompressVideo(ctx, path, videoTargetBytes)
-				if compressErr != nil {
+				segments, splitErr := u.SplitVideo(ctx, path, videoSplitTargetBytes)
+				if splitErr != nil {
+					slog.WarnContext(ctx, "视频切分失败，已跳过",
+						"path", path, "error", splitErr)
 					skipped = append(skipped, path)
 					continue
 				}
-				generated = append(generated, compressed)
-				compressedInfo, statErr := os.Stat(compressed)
-				if statErr != nil {
-					slog.WarnContext(ctx, "读取压缩产物失败",
-						"path", compressed, "error", statErr)
+				if len(segments) == 0 {
 					skipped = append(skipped, path)
 					continue
 				}
-				if compressedInfo.Size() > maxUploadBytes {
-					slog.WarnContext(ctx, "压缩后仍超过 Telegram 限制，已跳过",
-						"path", path, "size", compressedInfo.Size(), "limit", maxUploadBytes)
-					skipped = append(skipped, path)
-					continue
+				generated = append(generated, segments...)
+				for _, segment := range segments {
+					segmentInfo, statErr := os.Stat(segment)
+					if statErr != nil {
+						return sent, skipped, fmt.Errorf("telegram: stat %s: %w", segment, statErr)
+					}
+					media = append(media, FileInfo{
+						Path: segment, Size: segmentInfo.Size(), Kind: Video,
+					})
 				}
-				sendPath = compressed
-				info = compressedInfo
+				continue
 			}
-			media = append(media, FileInfo{Path: sendPath, Size: info.Size(), Kind: Video})
+			media = append(media, FileInfo{Path: path, Size: info.Size(), Kind: Video})
 		default:
 			if info.Size() > maxUploadBytes {
 				skipped = append(skipped, path)

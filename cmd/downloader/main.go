@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/backtraxe/downloader-go/internal/backend/ytdlp"
 	"github.com/backtraxe/downloader-go/internal/config"
 	"github.com/backtraxe/downloader-go/internal/dispatch"
+	"github.com/backtraxe/downloader-go/internal/history"
 	"github.com/backtraxe/downloader-go/internal/httpclient"
 	"github.com/backtraxe/downloader-go/internal/logging"
 	"github.com/backtraxe/downloader-go/internal/netdns"
@@ -83,11 +85,23 @@ func defaultDependencies(dataDir string) dependencies {
 		Profile:  httpclient.Chrome120,
 		Timeouts: httpclient.DefaultTimeouts(),
 	})
+	// 抖音/小红书共享同一历史库，按作品 ID 去重，并保存主页续传游标。
+	historyStore := history.Open(dataDir)
+	// 用户主页批量参数：环境变量可覆盖默认值。
+	userLimit := envInt("DOWNLOADER_USER_LIMIT", 50)
+	douyinPageDelay := envDuration("DOWNLOADER_DOUYIN_USER_PAGE_DELAY", 1500*time.Millisecond)
+	douyinWorkDelay := envDuration("DOWNLOADER_DOUYIN_USER_WORK_DELAY", 500*time.Millisecond)
+	xhsPageDelay := envDuration("DOWNLOADER_XHS_USER_PAGE_DELAY", 2*time.Second)
 	// 抖音后端的签名 UA 与 secure 客户端的 Chrome133 指纹保持一致。
-	douyinDownloader := &douyin.Downloader{HTTP: secure, DataDir: dataDir}
+	douyinDownloader := &douyin.Downloader{
+		HTTP: secure, DataDir: dataDir, History: historyStore,
+		UserLimit: userLimit, UserPageDelay: douyinPageDelay, UserWorkDelay: douyinWorkDelay,
+	}
 	// 小红书与抖音共用同一 Chrome133 客户端（页面与媒体请求）。
-	xhsDownloader := &xhs.Downloader{HTTP: secure, DataDir: dataDir}
-	// 酷安复用通用抓取链路（Chrome120，与页面 UA 指纹一致），实况视频
+	xhsDownloader := &xhs.Downloader{
+		HTTP: secure, DataDir: dataDir, History: historyStore,
+		UserLimit: userLimit, UserPageDelay: xhsPageDelay,
+	}
 	// 由后端经 App API 单独解析后注入候选。
 	coolapkDownloader := coolapk.New(dataDir, genericClient)
 	d := &dispatch.Dispatcher{
@@ -95,8 +109,10 @@ func defaultDependencies(dataDir string) dependencies {
 		DataDir: dataDir,
 		Handlers: dispatch.Handlers{
 			XHS:         xhsDownloader.Download,
+			XHSUser:     xhsDownloader.DownloadUser,
 			DouyinNote:  douyinDownloader.DownloadNote,
 			DouyinVideo: douyinDownloader.DownloadVideo,
+			DouyinUser:  douyinDownloader.DownloadUser,
 			YTDLP:       ytdlp.New(dataDir).Download,
 			Coolapk:     coolapkDownloader.Download,
 			Generic:     (&generic.Downloader{HTTP: genericClient, DataDir: dataDir}).Download,
@@ -145,6 +161,8 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, deps depe
 		return deps.upload(context.Background(), args[1:], stdout, stderr)
 	case "cookie":
 		return runCookieCommand(args[1:], dataDir, stdin, stdout, stderr)
+	case "history":
+		return runHistoryCommand(args[1:], dataDir, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "命令 %q 尚未接入\n", args[0])
 		return 2
@@ -363,4 +381,30 @@ func resolveDataDir(flagValue string) string {
 		return home
 	}
 	return "."
+}
+
+// envInt 读取正整数环境变量；空值或非法值回退默认值。
+func envInt(name string, def int) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return def
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return def
+	}
+	return value
+}
+
+// envDuration 读取正时长环境变量（如 1500ms、2s）；空值或非法值回退默认值。
+func envDuration(name string, def time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return def
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 {
+		return def
+	}
+	return value
 }

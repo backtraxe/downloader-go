@@ -6,6 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/backtraxe/downloader-go/internal/cookies"
+	"github.com/backtraxe/downloader-go/internal/douyinsign"
+	"github.com/backtraxe/downloader-go/internal/fsutil"
+	"github.com/backtraxe/downloader-go/internal/history"
+	"github.com/backtraxe/downloader-go/internal/httpclient"
+	"github.com/backtraxe/downloader-go/internal/media"
+	"github.com/backtraxe/downloader-go/internal/result"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,13 +21,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/backtraxe/downloader-go/internal/cookies"
-	"github.com/backtraxe/downloader-go/internal/douyinsign"
-	"github.com/backtraxe/downloader-go/internal/fsutil"
-	"github.com/backtraxe/downloader-go/internal/httpclient"
-	"github.com/backtraxe/downloader-go/internal/media"
-	"github.com/backtraxe/downloader-go/internal/result"
 )
 
 const (
@@ -91,14 +92,20 @@ var apiBaseParams = [][2]string{
 // Downloader 是抖音后端的配置与入口。
 //
 // Now、RNG 与 Sleep 可注入以便测试：为零值时分别使用 time.Now、
-// douyinsign.NewABogus 的默认随机源与 time.Sleep。
 type Downloader struct {
 	HTTP    *httpclient.Client
 	DataDir string
+	History *history.Store
 	Now     func() time.Time
 	RNG     douyinsign.RNG
 	// Sleep 替换重试退避的 time.Sleep，便于测试注入 no-op。
 	Sleep func(time.Duration)
+
+	// UserLimit 是单次用户主页批量下载未跳过作品上限；<=0 使用默认 50。
+	UserLimit int
+	// UserPageDelay / UserWorkDelay 是用户主页分页与作品间隔；<=0 使用默认值。
+	UserPageDelay time.Duration
+	UserWorkDelay time.Duration
 }
 
 // DownloadNote 下载抖音图文笔记的图片、实况视频与笔记级视频。
@@ -157,6 +164,17 @@ func (d *Downloader) DownloadNote(ctx context.Context, rawURL, cookie string, fo
 		awemeID = aweme.ID
 	}
 
+	return d.downloadAwemeNote(ctx, aweme, awemeID, rawURL, force)
+}
+
+// downloadAwemeNote 下载一条已解析出的图文/视频笔记。
+func (d *Downloader) downloadAwemeNote(ctx context.Context, aweme *Aweme, awemeID, referer string, force bool) result.Result {
+	if aweme == nil {
+		return failed("笔记详情为空")
+	}
+	if awemeID == "" {
+		awemeID = aweme.ID
+	}
 	baseTitle := resolveBasename(aweme.Desc)
 	title := baseTitle
 	if awemeID != "" {
@@ -169,15 +187,19 @@ func (d *Downloader) DownloadNote(ctx context.Context, rawURL, cookie string, fo
 	}
 
 	tasks := buildNoteTasks(aweme, dir)
-	counts, files := d.downloadTasks(ctx, tasks, rawURL, force)
+	workKey := history.WorkKey(douyinSite, aweme.AuthorID, awemeID)
+	counts, files, records := d.downloadTasks(ctx, tasks, workKey, referer, force)
 
 	res := result.FromCounts(counts)
+	d.recordHistory(workKey, aweme, awemeID, res, records)
 	res.Posts = []result.Post{{
-		Site:   douyinSite,
-		Author: aweme.Author,
-		Title:  baseTitle,
-		Status: res.Status,
-		Files:  files,
+		Site:     douyinSite,
+		WorkID:   awemeID,
+		AuthorID: aweme.AuthorID,
+		Author:   aweme.Author,
+		Title:    baseTitle,
+		Status:   res.Status,
+		Files:    files,
 	}}
 	return res
 }
@@ -216,10 +238,17 @@ func (d *Downloader) DownloadVideo(ctx context.Context, rawURL, cookie string, f
 	if len(playURLs) == 0 && aweme.VideoURL != "" && !strings.Contains(aweme.VideoURL, playWatermarkMark) {
 		playURLs = []string{aweme.VideoURL}
 	}
+	return d.downloadVideoAweme(ctx, aweme, awemeID, playURLs, force)
+}
+
+// downloadVideoAweme 下载一条已解析出的抖音视频。
+func (d *Downloader) downloadVideoAweme(ctx context.Context, aweme *Aweme, awemeID string, playURLs []string, force bool) result.Result {
+	if aweme == nil {
+		return failed("视频详情为空")
+	}
 	if len(playURLs) == 0 {
 		return postResult(result.Failed, aweme, "详情中未找到可播放直链", nil)
 	}
-
 	baseTitle := resolveBasename(aweme.Desc)
 	safeTitle := baseTitle
 	if awemeID != "" {
@@ -233,9 +262,22 @@ func (d *Downloader) DownloadVideo(ctx context.Context, rawURL, cookie string, f
 	}
 	target := filepath.Join(parent, safeTitle+".mp4")
 	header := mediaHeaders("https://www.douyin.com/")
+	workKey := history.WorkKey(douyinSite, aweme.AuthorID, awemeID)
 
 	if !force {
-		if _, exists := fsutil.ExistingByStem(target); exists {
+		if d.History != nil {
+			if _, ok, err := d.History.ExistingFile(workKey, "video:001"); err == nil && ok {
+				return postResult(result.Skipped, aweme, "视频已存在", nil)
+			}
+		}
+		if path, exists := fsutil.ExistingByStem(target); exists {
+			records := map[string]history.FileRecord{}
+			if d.History != nil {
+				if record, err := d.History.NewFileRecord("video:001", path); err == nil {
+					records["video:001"] = record
+				}
+			}
+			d.recordHistory(workKey, aweme, awemeID, result.Result{Status: result.Skipped, Message: "视频已存在"}, records)
 			return postResult(result.Skipped, aweme, "视频已存在", nil)
 		}
 	}
@@ -249,19 +291,30 @@ func (d *Downloader) DownloadVideo(ctx context.Context, rawURL, cookie string, f
 		if downloadErr != nil {
 			continue
 		}
+		records := map[string]history.FileRecord{}
+		if d.History != nil {
+			if record, err := d.History.NewFileRecord("video:001", saved); err == nil {
+				records["video:001"] = record
+			}
+		}
+		d.recordHistory(workKey, aweme, awemeID, result.Result{Status: result.Downloaded, Message: "视频已下载"}, records)
 		return postResult(result.Downloaded, aweme, "视频已下载", []string{saved})
 	}
-	return postResult(result.Failed, aweme, fmt.Sprintf("%d 个播放地址候选全部下载失败", len(playURLs)), nil)
+	res := postResult(result.Failed, aweme, fmt.Sprintf("%d 个播放地址候选全部下载失败", len(playURLs)), nil)
+	d.recordHistory(workKey, aweme, awemeID, res, nil)
+	return res
 }
 
 // postResult 构造带单个 Post 的失败/成功结果。
 func postResult(status result.Status, aweme *Aweme, message string, files []string) result.Result {
 	post := result.Post{
-		Site:   douyinSite,
-		Author: aweme.Author,
-		Title:  resolveBasename(aweme.Desc),
-		Status: status,
-		Files:  files,
+		Site:     douyinSite,
+		WorkID:   aweme.ID,
+		AuthorID: aweme.AuthorID,
+		Author:   aweme.Author,
+		Title:    resolveBasename(aweme.Desc),
+		Status:   status,
+		Files:    files,
 	}
 	if status == result.Failed {
 		post.Error = message
@@ -273,6 +326,7 @@ func postResult(status result.Status, aweme *Aweme, message string, files []stri
 type mediaTask struct {
 	url    string
 	target string
+	role   string
 }
 
 // buildNoteTasks 按 Python 版顺序构造下载任务：
@@ -300,12 +354,14 @@ func buildNoteTasks(aweme *Aweme, dir string) []mediaTask {
 			tasks = append(tasks, mediaTask{
 				url:    ensureHTTPS(image.URL),
 				target: filepath.Join(dir, fmt.Sprintf("%03d%s", number, ext)),
+				role:   fmt.Sprintf("image:%03d", number),
 			})
 		}
 		if live := liveByImage[image.URL]; live != "" {
 			tasks = append(tasks, mediaTask{
 				url:    ensureHTTPS(live),
 				target: filepath.Join(dir, fmt.Sprintf("%03d.mp4", number)),
+				role:   fmt.Sprintf("live:%03d", number),
 			})
 		}
 	}
@@ -313,6 +369,7 @@ func buildNoteTasks(aweme *Aweme, dir string) []mediaTask {
 		tasks = append(tasks, mediaTask{
 			url:    ensureHTTPS(aweme.VideoURL),
 			target: filepath.Join(dir, "video.mp4"),
+			role:   "video:001",
 		})
 	}
 	return tasks
@@ -328,16 +385,18 @@ const (
 )
 
 // downloadTasks 以固定并发下载全部任务，结果按任务原始顺序汇总。
-func (d *Downloader) downloadTasks(ctx context.Context, tasks []mediaTask, referer string, force bool) (result.Counts, []string) {
+func (d *Downloader) downloadTasks(ctx context.Context, tasks []mediaTask, workKey, referer string, force bool) (result.Counts, []string, map[string]history.FileRecord) {
 	var counts result.Counts
+	records := make(map[string]history.FileRecord)
 	if len(tasks) == 0 {
-		return counts, nil
+		return counts, nil, records
 	}
 
 	type taskResult struct {
 		index   int
 		outcome outcome
 		saved   string
+		role    string
 	}
 
 	header := mediaHeaders(referer)
@@ -354,8 +413,10 @@ func (d *Downloader) downloadTasks(ctx context.Context, tasks []mediaTask, refer
 		go func() {
 			defer wg.Done()
 			for index := range jobs {
-				got, saved := d.downloadOne(ctx, tasks[index], header, force)
-				results <- taskResult{index: index, outcome: got, saved: saved}
+				got, saved := d.downloadOne(ctx, tasks[index], workKey, header, force)
+				results <- taskResult{
+					index: index, outcome: got, saved: saved, role: tasks[index].role,
+				}
 			}
 		}()
 	}
@@ -379,6 +440,11 @@ func (d *Downloader) downloadTasks(ctx context.Context, tasks []mediaTask, refer
 		case outcomeFailed:
 			counts.Failed++
 		}
+		if item.outcome != outcomeFailed && d.History != nil && item.saved != "" {
+			if record, err := d.History.NewFileRecord(item.role, item.saved); err == nil {
+				records[item.role] = record
+			}
+		}
 	}
 
 	files := make([]string, 0, counts.Downloaded)
@@ -387,17 +453,22 @@ func (d *Downloader) downloadTasks(ctx context.Context, tasks []mediaTask, refer
 			files = append(files, saved[index])
 		}
 	}
-	return counts, files
+	return counts, files, records
 }
 
-// downloadOne 处理单个媒体任务：幂等判断、下载与 HTML 拦截。
-func (d *Downloader) downloadOne(ctx context.Context, task mediaTask, header http.Header, force bool) (outcome, string) {
+// downloadOne 处理单个媒体任务：历史去重、幂等判断、下载与 HTML 拦截。
+func (d *Downloader) downloadOne(ctx context.Context, task mediaTask, workKey string, header http.Header, force bool) (outcome, string) {
 	if !force {
+		if d.History != nil && workKey != "" {
+			if path, ok, err := d.History.ExistingFile(workKey, task.role); err == nil && ok {
+				return outcomeSkipped, path
+			}
+		}
 		// 同一序号已有同类扩展名产物（001.jpg / 001.webp 变体）即视为已下载；
 		// 图片与实况视频（001.png / 001.mp4）互不冒充，保障前者先落盘时
 		// 后者仍会下载。
-		if _, exists := fsutil.ExistingByStem(task.target); exists {
-			return outcomeSkipped, ""
+		if path, exists := fsutil.ExistingByStem(task.target); exists {
+			return outcomeSkipped, path
 		}
 	}
 	saved, err := d.HTTP.DownloadFile(ctx, task.url, task.target, httpclient.DownloadOptions{
@@ -409,6 +480,40 @@ func (d *Downloader) downloadOne(ctx context.Context, task mediaTask, header htt
 		return outcomeFailed, ""
 	}
 	return outcomeDownloaded, saved
+}
+
+// recordHistory 更新作品历史；失败只告警，不影响下载结果。
+func (d *Downloader) recordHistory(workKey string, aweme *Aweme, awemeID string, res result.Result, records map[string]history.FileRecord) {
+	if d.History == nil || workKey == "" {
+		return
+	}
+	now := time.Now().UTC()
+	err := d.History.Update(workKey, func(rec *history.WorkRecord) {
+		rec.Site = douyinSite
+		rec.WorkID = awemeID
+		rec.AuthorID = aweme.AuthorID
+		rec.Author = aweme.Author
+		rec.Title = resolveBasename(aweme.Desc)
+		if rec.Files == nil {
+			rec.Files = make(map[string]history.FileRecord)
+		}
+		for role, record := range records {
+			rec.Files[role] = record
+		}
+		rec.LastStatus = string(res.Status)
+		rec.LastError = ""
+		if res.Status == result.Failed {
+			rec.LastError = res.Message
+		}
+		rec.Attempts++
+		if res.Status == result.Downloaded || res.Status == result.Partial {
+			rec.LastSuccessAt = now
+		}
+		rec.Complete = res.Status != result.Failed && res.Status != result.Partial
+	})
+	if err != nil {
+		slog.Warn("记录下载历史失败", "work", workKey, "error", err)
+	}
 }
 
 // rejectHTML 把防盗链/风控拦截返回的 HTML 响应判为失败（不重试）。

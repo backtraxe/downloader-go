@@ -15,6 +15,8 @@ import (
 	"log/slog"
 	"regexp"
 
+	"github.com/backtraxe/downloader-go/internal/backend/douyin"
+	"github.com/backtraxe/downloader-go/internal/backend/xhs"
 	"github.com/backtraxe/downloader-go/internal/cookies"
 	"github.com/backtraxe/downloader-go/internal/httpclient"
 	"github.com/backtraxe/downloader-go/internal/logging"
@@ -39,8 +41,10 @@ var (
 // 任一字段为 nil 表示该后端尚未接入，Dispatch 会返回 failed 而不是 panic。
 type Handlers struct {
 	XHS         func(ctx context.Context, url, cookie string, force bool) result.Result
+	XHSUser     func(ctx context.Context, url, cookie string, force bool) result.Result
 	DouyinNote  func(ctx context.Context, url, cookie string, force bool) result.Result
 	DouyinVideo func(ctx context.Context, url, cookie string, force bool) result.Result
+	DouyinUser  func(ctx context.Context, url, cookie string, force bool) result.Result
 	YTDLP       func(ctx context.Context, url string, force bool) result.Result
 	Coolapk     func(ctx context.Context, url string, force bool) result.Result
 	Generic     func(ctx context.Context, url string, force bool) result.Result
@@ -82,6 +86,16 @@ func (d *Dispatcher) Dispatch(ctx context.Context, rawURL string, force bool) re
 func (d *Dispatcher) dispatchSite(ctx context.Context, site, rawURL string, force bool) result.Result {
 	switch site {
 	case "xiaohongshu":
+		if xhs.IsUserProfileURL(rawURL) {
+			if d.Handlers.XHSUser == nil {
+				return notWired("小红书用户")
+			}
+			cookie, failure, ok := d.loadCookie("xiaohongshu", "小红书")
+			if !ok {
+				return failure
+			}
+			return d.Handlers.XHSUser(ctx, rawURL, cookie, force)
+		}
 		if d.Handlers.XHS == nil {
 			return notWired("小红书")
 		}
@@ -90,9 +104,25 @@ func (d *Dispatcher) dispatchSite(ctx context.Context, site, rawURL string, forc
 			return failure
 		}
 		return d.Handlers.XHS(ctx, rawURL, cookie, force)
-
 	case "douyin":
+		dispatchUser := func(target string) result.Result {
+			if d.Handlers.DouyinUser == nil {
+				return notWired("抖音用户")
+			}
+			cookie, failure, ok := d.loadCookie("douyin", "抖音")
+			if !ok {
+				return failure
+			}
+			return d.Handlers.DouyinUser(ctx, target, cookie, force)
+		}
+		// 直接主页链接无需短链展开，避免无谓请求；短链仍展开后判断。
+		if douyin.IsUserProfileURL(rawURL) {
+			return dispatchUser(rawURL)
+		}
 		resolved := urlutil.ResolveShortLinkWithRetry(ctx, d.HTTP, rawURL, shortLinkAttempts, nil)
+		if douyin.IsUserProfileURL(resolved) {
+			return dispatchUser(resolved)
+		}
 		switch {
 		case douyinNotePattern.MatchString(resolved):
 			if d.Handlers.DouyinNote == nil {

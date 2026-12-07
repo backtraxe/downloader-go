@@ -6,7 +6,7 @@
 ## 项目结构
 
 ```text
-cmd/downloader/        子命令入口（run / bot / upload / cookie / version）
+cmd/downloader/        子命令入口（run / bot / upload / cookie / history / version）
 internal/config        config.json 加载与旧 telegram.json 兼容
 internal/logging       请求级 [rXXXXXXX] 日志
 internal/result        Status / Result / Post 契约
@@ -16,6 +16,7 @@ internal/cookies       Cookie 格式识别、导入、体检
 internal/fsutil        文件名清洗、原子去重、.part 原子替换、目录构造
 internal/media         扩展名推断、图片尺寸、装饰图判定
 internal/httpclient    utls Chrome 客户端、Cookie jar、重试、multipart
+internal/history       bbolt 下载历史、作者/作品 ID 去重
 internal/netdns        Termux DNS 解析器与 DOWNLOADER_DNS 配置
 internal/termuxenv     Termux CA 证书与 ZONEINFO 环境初始化
 internal/timezone      日志时区与 DOWNLOADER_TZ 配置
@@ -136,12 +137,18 @@ gh release view v0.1.1 --json tagName,isDraft,isPrerelease,assets
   `--disable-limits` 重试一次，不能对所有图片默认关闭限制；回归测试见
   `TestPreparePhotoHEICRetriesChildBoxLimit`。
 - **数据目录**：`--data-dir` > `DOWNLOADER_HOME` > 当前工作目录；
-  `download/`、`cookies/`、`config.json` 都相对于数据目录。`--data-dir`
-  只接受写在子命令之前。
+  `download/`、`cookies/`、`history.db`、`config.json` 都相对于数据目录。
+  `--data-dir` 只接受写在子命令之前。
 - **输出布局**：`download/<site>[/<author>]/<标题>_<ID>/` 或
   `download/<site>[/<author>]/<标题>.<ext>`。
-- **Telegram 限制**：文件 ≤50MB、照片 ≤10MB、相册每组 ≤10 项；边界值要
-  降级或跳过，不能让单条消息失败中断整批。
+- **历史去重**：抖音/小红书按“站点 + 作品 ID”记录到 `history.db`，作者 ID
+  单独留档；文件按角色关联，改名不重下，历史文件仍存在即跳过，只有缺失
+  才重下，大小只留档、不作为重下依据。
+- **用户批量下载**：抖音/小红书主页链接直接接入 run/bot；默认每次处理
+  50 个未跳过作品，按平台顺序（通常新到旧）分页，保存续传游标，并限速。
+- **Telegram 限制**：文件 ≤50MB、照片 ≤10MB、相册每组 ≤10 项；超限视频
+  按 45MiB 目标切成可播放时间片，超限片段继续细分，仍超限则跳过，不能让
+  单条消息失败中断整批。
 - **凭据保密**：Cookie、`config.json`、`download/` 不提交、不打印 Cookie
   值或 bot token（错误信息也要脱敏）。
 - **许可证**：整体 MIT；`internal/douyinsign/` 保留 Apache-2.0 文件头，

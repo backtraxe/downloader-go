@@ -76,6 +76,11 @@ dl-go bot                        # 启动 Telegram 长轮询机器人
 dl-go upload <path> [--caption TEXT]   # 把文件或目录回传到配置的 chat_id
 dl-go cookie import <site>       # 从 stdin 导入 Cookie 到 cookies/<site>.txt
 dl-go cookie check [sites...]    # 离线检查 Cookie 必需键
+dl-go history list [--limit N]      # 列出作品下载记录
+dl-go history show <work-key>       # 查看作品记录与文件角色
+dl-go history forget <work-key>     # 删除作品记录（不删除已下载文件）
+dl-go history forget-author <site> <author-id>
+                                     # 删除主页续传游标
 ```
 
 向 bot 直接发送链接或带链接的分享文案即可下载；一条消息内的多个链接依次处理。
@@ -83,6 +88,34 @@ dl-go cookie check [sites...]    # 离线检查 Cookie 必需键
 写链接；`/forceable` 等普通文本不会触发强制下载。
 酷安页面把 `.jpg.m.jpg` 压缩图归一化成原始 `.jpg`；实况图还会经酷安 App API
 解析出对应视频并一并保存，解析不到时只下载图片，不影响结果。
+### 用户主页批量下载
+
+直接粘贴用户主页链接即可批量下载：
+
+- 抖音：`https://www.douyin.com/user/<sec_uid>`
+- 小红书/RedNote：`https://www.xiaohongshu.com/user/profile/<user_id>`
+
+按平台接口返回顺序处理（通常从新到旧）。每次最多处理 **50 个未跳过作品**；
+已命中 `history.db` 的作品只跳过、不计入这 50 个。因此下次继续运行会跳过
+已下载作品，向更早的作品推进，直到主页没有更多内容。作品较多时需要分多次
+运行。
+
+批量下载带有限速：抖音分页间隔 1.5 秒、作品间隔 0.5 秒；小红书复用笔记
+请求的 2–5 秒随机间隔，用户作品分页间隔 2 秒。批量任务会串行执行，避免
+短时间请求过多触发风控。
+
+达到上限或处理完一页时保存续传游标；中断后从当前页继续，已下载作品自动
+跳过。走到主页末尾会重新从最新作品扫描，以发现新发布内容。
+`history forget-author` 可清除游标。
+
+批量参数可通过环境变量调整：
+
+```bash
+DOWNLOADER_USER_LIMIT=50                         # 每次未跳过作品上限
+DOWNLOADER_DOUYIN_USER_PAGE_DELAY=1500ms         # 抖音分页间隔
+DOWNLOADER_DOUYIN_USER_WORK_DELAY=500ms          # 抖音作品间隔
+DOWNLOADER_XHS_USER_PAGE_DELAY=2s                # 小红书分页间隔
+```
 
 bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成功后恢复正常
 轮询。上传遇到明确的瞬时网络错误时最多自动重试一次，HTTP 参数错误、Cookie
@@ -106,7 +139,6 @@ bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成
     "delete_incoming_messages": false
   }
 }
-```
 ```
 
 - `bot_token`：向 @BotFather 申请，勿提交或分享给他人。
@@ -132,10 +164,16 @@ bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成
 <data-dir>/
   config.json        Telegram 配置（不要提交）
   cookies/<site>.txt Cookie（不要提交）
+  history.db         下载历史数据库（不要提交）
   download/<site>[/<author>]/...   下载产物
 ```
 
-`download/`、`cookies/` 与 `config.json` 均相对于数据目录解析。
+`download/`、`cookies/`、`history.db` 与 `config.json` 均相对于数据目录解析。
+
+抖音与小红书按**站点 + 作品 ID** 记录下载历史，作者 ID 单独留档；文件再按
+角色关联。作者昵称或作品标题变化不会触发重下；历史文件仍存在即跳过，只有
+文件被删除时才重新下载，大小只留档、不作为重下依据。`run -f` / bot 的
+`/force` 仍可强制重下并更新记录。
 
 ## 小红书频率控制
 
@@ -153,20 +191,23 @@ bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成
 | 命令 | 用途 | 缺失时 |
 | --- | --- | --- |
 | `yt-dlp` | bilibili / YouTube / Instagram / Twitter 等站点 | 返回 `failed` 并提示安装 |
-| `ffmpeg` | WebP 预览、大图与大视频压缩 | 降级为 document 或跳过 |
+| `ffmpeg` | 图片转码、大视频时间片切分 | 降级为 document 或跳过 |
 | `heif-convert` | 正确组装 HEIC/HEIF/AVIF 图像及分块图 | 降级为 document，记录转换失败原因 |
 
 ```bash
 pkg install yt-dlp ffmpeg libheif-progs
 ```
 
-## 转码日志
+## 转码与切分日志
 
-图片转换与视频压缩会记录开始、完成/失败及耗时；视频压缩期间每 5 秒
-输出一次进度，包含已处理时长、百分比、编码速度和当前产物体积。Bot
-处理链接时，这些日志与下载、上传日志共用同一个请求 ID，便于串联排查。
+图片转换与视频切分会记录开始、完成/失败及耗时；视频切分期间每 5 秒
+输出一次进度，包含已处理时长、百分比、速度和当前产物体积。Bot 处理
+链接时，这些日志与下载、上传日志共用同一个请求 ID，便于串联排查。
 
-## HEIC 转码诊断
+超过 Telegram 50MiB 限制的视频不再压缩：按 **45MiB 目标体积**估算时间片
+时长，使用 FFmpeg 流复制切分，保证片段可播放；实际超过 50MiB 的片段会
+自动用更短时长继续细分。
+
 ## HEIC 转码诊断
 
 HEIC/AVIF 先用 `heif-convert` 转成完整 JPEG；如果仍超出 Telegram 限制，
