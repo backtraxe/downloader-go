@@ -97,7 +97,7 @@ type userAweme struct {
 
 // DownloadUser 下载指定用户主页的新作品。
 //
-// 按平台接口顺序（通常新到旧）分页，并把页游标写入 history.db。命中历史的
+// 按平台接口顺序（通常新到旧）分页，并把页游标写入 history.json。命中历史的
 // 作品不计入 userLimit；同一页内剩余作品会继续处理，避免只保存下一页游标
 // 时漏掉本页尚未处理的作品。默认每次最多处理 50 个未跳过作品。
 func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, force bool) result.Result {

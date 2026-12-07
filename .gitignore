@@ -2,7 +2,6 @@
 /download/
 /cookies/
 /config.json
-/history.db
 /history.json
 *.part
 

@@ -96,7 +96,7 @@ dl-go history forget-author <site> <author-id>
 - 小红书/RedNote：`https://www.xiaohongshu.com/user/profile/<user_id>`
 
 按平台接口返回顺序处理（通常从新到旧）。每次最多处理 **50 个未跳过作品**；
-已命中 `history.db` 的作品只跳过、不计入这 50 个。因此下次继续运行会跳过
+已命中 `history.json` 的作品只跳过、不计入这 50 个。因此下次继续运行会跳过
 已下载作品，向更早的作品推进，直到主页没有更多内容。作品较多时需要分多次
 运行。
 
@@ -164,8 +164,7 @@ bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成
 <data-dir>/
   config.json        Telegram 配置（不要提交）
   cookies/<site>.txt Cookie（不要提交）
-  history.db         下载历史数据库（bbolt）
-  history.json       文件锁不可用时的历史兜底（自动创建）
+  history.json       下载历史（自动创建，不要提交）
   download/<site>[/<author>]/...   下载产物
 ```
 
@@ -176,8 +175,8 @@ bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成
 文件被删除时才重新下载，大小只留档、不作为重下依据。`run -f` / bot 的
 `/force` 仍可强制重下并更新记录。
 
-部分共享存储/FUSE 文件系统不支持 `history.db` 的文件锁，程序会自动改用
-`history.json` 并记录告警；无需手工迁移。
+历史记录使用整文件 JSON 并通过原子替换写入；跨进程并发写入时按最后
+写入生效。
 
 ## 小红书频率控制
 

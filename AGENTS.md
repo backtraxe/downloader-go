@@ -16,7 +16,7 @@ internal/cookies       Cookie 格式识别、导入、体检
 internal/fsutil        文件名清洗、原子去重、.part 原子替换、目录构造
 internal/media         扩展名推断、图片尺寸、装饰图判定
 internal/httpclient    utls Chrome 客户端、Cookie jar、重试、multipart
-internal/history       bbolt 下载历史、作者/作品 ID 去重
+internal/history       JSON 下载历史、作者/作品 ID 去重
 internal/netdns        Termux DNS 解析器与 DOWNLOADER_DNS 配置
 internal/termuxenv     Termux CA 证书与 ZONEINFO 环境初始化
 internal/timezone      日志时区与 DOWNLOADER_TZ 配置
@@ -137,12 +137,11 @@ gh release view v0.1.1 --json tagName,isDraft,isPrerelease,assets
   `--disable-limits` 重试一次，不能对所有图片默认关闭限制；回归测试见
   `TestPreparePhotoHEICRetriesChildBoxLimit`。
 - **数据目录**：`--data-dir` > `DOWNLOADER_HOME` > 当前工作目录；
-  `download/`、`cookies/`、`history.db`、`history.json`、`config.json`
-  都相对于数据目录。`--data-dir` 只接受写在子命令之前。
-  `--data-dir` 只接受写在子命令之前。
+  `download/`、`cookies/`、`history.json`、`config.json` 都相对于数据
+  目录。`--data-dir` 只接受写在子命令之前。
 - **输出布局**：`download/<site>[/<author>]/<标题>_<ID>/` 或
   `download/<site>[/<author>]/<标题>.<ext>`。
-- **历史去重**：抖音/小红书按“站点 + 作品 ID”记录到 `history.db`，作者 ID
+- **历史去重**：抖音/小红书按“站点 + 作品 ID”记录到 `history.json`，作者 ID
   单独留档；文件按角色关联，改名不重下，历史文件仍存在即跳过，只有缺失
   才重下，大小只留档、不作为重下依据。
 - **用户批量下载**：抖音/小红书主页链接直接接入 run/bot；默认每次处理

@@ -3,12 +3,12 @@ package history
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 )
 
 func TestAuthorCursorRoundTrip(t *testing.T) {
-	store := Open(t.TempDir())
+	dir := t.TempDir()
+	store := Open(dir)
 	key := AuthorKey("douyin", "sec-1")
 	if key != "douyin:sec-1" {
 		t.Fatalf("AuthorKey=%q", key)
@@ -23,7 +23,7 @@ func TestAuthorCursorRoundTrip(t *testing.T) {
 	if err := store.SaveAuthor(rec); err != nil {
 		t.Fatal(err)
 	}
-	got, found, err := Open(store.dataDir).GetAuthor(key)
+	got, found, err := Open(dir).GetAuthor(key)
 	if err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
 	}
@@ -78,7 +78,7 @@ func TestSaveAuthorDoesNotTouchWorks(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "history.db")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "history.json")); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := store.Get("douyin:w"); err != nil || !found {
@@ -123,33 +123,8 @@ func TestExistingWork(t *testing.T) {
 	}
 }
 
-func TestJSONFallbackOnENOSYS(t *testing.T) {
-	dir := t.TempDir()
-	store := Open(dir)
-	calls := 0
-	if err := store.withFallback(func(j *jsonBackend) error {
-		calls++
-		if j == nil {
-			return syscall.ENOSYS
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 2 || !store.useJSON {
-		t.Fatalf("calls=%d useJSON=%v", calls, store.useJSON)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "history.json")); err != nil {
-		t.Fatalf("fallback marker: %v", err)
-	}
-	if !Open(dir).useJSON {
-		t.Fatal("reopened store should use JSON fallback")
-	}
-}
-
 func TestJSONStoreCRUD(t *testing.T) {
 	store := Open(t.TempDir())
-	store.useJSON = true
 	if err := store.Update("xiaohongshu:note", func(rec *WorkRecord) {
 		rec.Site = "xiaohongshu"
 		rec.WorkID = "note"

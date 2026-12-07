@@ -15,10 +15,9 @@ type jsonState struct {
 	Authors map[string]AuthorRecord `json:"authors,omitempty"`
 }
 
-// jsonBackend 在文件系统不支持 bbolt flock 时提供历史存储。
+// jsonBackend 实现 history.json 的整文件存储。
 //
-// 典型场景是 Termux 共享存储/FUSE：flock 返回 ENOSYS。这里用整文件
-// JSON + 原子替换规避文件锁；进程内串行化，跨进程按最后写入生效。
+// 使用原子替换避免半写入；进程内串行化，跨进程按最后写入生效。
 type jsonBackend struct {
 	dataDir string
 	path    string
@@ -86,17 +85,6 @@ func (j *jsonBackend) save(state jsonState) error {
 }
 
 // Ensure 创建空 history.json，作为该数据目录已启用 JSON 兜底的标记。
-func (j *jsonBackend) Ensure() error {
-	jsonMu.Lock()
-	defer jsonMu.Unlock()
-	if _, err := os.Stat(j.path); err == nil {
-		return nil
-	}
-	return j.save(jsonState{
-		Works:   make(map[string]WorkRecord),
-		Authors: make(map[string]AuthorRecord),
-	})
-}
 
 func (j *jsonBackend) Get(key string) (WorkRecord, bool, error) {
 	if key == "" {
