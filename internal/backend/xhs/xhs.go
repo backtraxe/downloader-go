@@ -97,6 +97,11 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 	if d == nil || d.HTTP == nil {
 		return failed("下载客户端未配置")
 	}
+	// 主页链接与笔记链接共用下载入口，直接交回主页批量流程，避免被
+	// 当作笔记页（短链展开后同样可能落到 /user/profile/）。
+	if IsUserProfileURL(rawURL) {
+		return d.DownloadUser(ctx, rawURL, cookie, force)
+	}
 
 	// token 门禁只对直链生效：裸 /explore/<id> 的 404 落地页与“笔记已删除”
 	// 共用页面与文案，先请求再判断会把缺参数误报成笔记不存在。
@@ -115,6 +120,9 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 			return failed("请求失败（网络异常或 Cookie/风控问题）")
 		}
 		pageURL = resolved
+	}
+	if IsUserProfileURL(pageURL) {
+		return d.DownloadUser(ctx, pageURL, cookie, force)
 	}
 
 	if !d.waitPage(ctx) {

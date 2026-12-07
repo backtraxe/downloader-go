@@ -25,7 +25,7 @@ var siteHosts = []struct {
 }{
 	{"xiaohongshu", []string{"xiaohongshu.com", "xhslink.com", "xhslink.cn", "rednote.com"}},
 	{"bilibili", []string{"bilibili.com", "b23.tv"}},
-	{"douyin", []string{"douyin.com", "v.douyin.com"}},
+	{"douyin", []string{"douyin.com", "v.douyin.com", "iesdouyin.com"}},
 	{"youtube", []string{"youtube.com", "youtu.be"}},
 	{"instagram", []string{"instagram.com", "instagr.am"}},
 	{"twitter", []string{"twitter.com", "x.com", "t.co"}},

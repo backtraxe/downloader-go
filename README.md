@@ -90,7 +90,7 @@ dl-go history forget-author <site> <author-id>
 解析出对应视频并一并保存，解析不到时只下载图片，不影响结果。
 ### 用户主页批量下载
 
-直接粘贴用户主页链接即可批量下载：
+直接粘贴用户主页链接或主页分享短链即可批量下载：
 
 - 抖音：`https://www.douyin.com/user/<sec_uid>`
 - 小红书/RedNote：`https://www.xiaohongshu.com/user/profile/<user_id>`

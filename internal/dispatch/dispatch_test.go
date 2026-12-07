@@ -373,3 +373,23 @@ func TestDispatchNilHandlersFailBeforeCookieCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchDouyinShareUserProfile(t *testing.T) {
+	dir := t.TempDir()
+	writeCookie(t, dir, "douyin", "UIFID=u; ttwid=t")
+	const raw = "https://www.iesdouyin.com/share/user/sec-1?share_id=x"
+	var gotURL string
+	d := &Dispatcher{DataDir: dir, Handlers: Handlers{
+		DouyinUser: func(_ context.Context, url, _ string, _ bool) result.Result {
+			gotURL = url
+			return result.Result{Status: result.Downloaded}
+		},
+	}}
+	res := d.Dispatch(context.Background(), raw, false)
+	if res.Status != result.Downloaded {
+		t.Fatalf("%+v", res)
+	}
+	if gotURL != raw {
+		t.Fatalf("url=%q", gotURL)
+	}
+}

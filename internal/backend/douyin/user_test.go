@@ -92,6 +92,15 @@ func TestUserProfileID(t *testing.T) {
 	if got := UserProfileID("https://www.douyin.com/user/MS4wLjA?foo=bar"); got != "MS4wLjA" {
 		t.Fatalf("id=%q", got)
 	}
+	if !IsUserProfileURL("https://www.iesdouyin.com/share/user/MS4wLjA?share_id=x") {
+		t.Fatal("expected iesdouyin share profile URL")
+	}
+	if got := UserProfileID("https://www.iesdouyin.com/share/user/MS4wLjA?share_id=x"); got != "MS4wLjA" {
+		t.Fatalf("share id=%q", got)
+	}
+	if got := UserProfileID("https://www.iesdouyin.com/share/user/?sec_uid=MS4wLjA"); got != "MS4wLjA" {
+		t.Fatalf("share query id=%q", got)
+	}
 	if IsUserProfileURL("https://www.douyin.com/video/123") {
 		t.Fatal("video URL must not be a profile")
 	}

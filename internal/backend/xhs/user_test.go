@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"testing"
 	"time"
 
@@ -207,5 +208,59 @@ func TestDownloadUserResumesFromCursor(t *testing.T) {
 	cursor, found, err = d.History.GetAuthor(authorKey)
 	if err != nil || !found || cursor.Cursor != "" || cursor.HasMore {
 		t.Fatalf("final cursor=%+v found=%v err=%v", cursor, found, err)
+	}
+}
+
+func TestDownloadShortLinkToUserProfile(t *testing.T) {
+	oldAPI, oldNote, oldProfileRe := xhsUserAPIBase, xhsUserNoteBase, xhsUserProfileRe
+	t.Cleanup(func() {
+		xhsUserAPIBase, xhsUserNoteBase, xhsUserProfileRe = oldAPI, oldNote, oldProfileRe
+	})
+	xhsUserProfileRe = regexp.MustCompile(`(?i)^https?://[^/]+/user/profile/([a-z0-9]+)`)
+
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/short/profile", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, srv.URL+"/user/profile/author1?xsec_token=tok", http.StatusFound)
+	})
+	mux.HandleFunc("/api/sns/web/v1/user_posted", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"notes":    []any{map[string]any{"note_id": "note1", "xsec_token": "tok"}},
+				"cursor":   "",
+				"has_more": false,
+			},
+		})
+	})
+	mux.HandleFunc("/explore/note1", func(w http.ResponseWriter, r *http.Request) {
+		state := map[string]any{"note": map[string]any{"noteDetailMap": map[string]any{
+			"note1": map[string]any{"note": map[string]any{
+				"noteId": "note1",
+				"title":  "主页短链笔记",
+				"user":   map[string]any{"nickname": "作者", "userId": "author1"},
+				"imageList": []any{
+					map[string]any{"urlDefault": srv.URL + "/img/1"},
+				},
+			}},
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/img/1", func(w http.ResponseWriter, r *http.Request) { writePNG(t, w) })
+	srv = newTLSServer(t, mux)
+	defer srv.Close()
+	xhsUserAPIBase = srv.URL
+	xhsUserNoteBase = srv.URL
+
+	d := newTestDownloader(t)
+	d.History = history.Open(d.DataDir)
+	d.UserLimit = 1
+	d.UserPageDelay = time.Nanosecond
+	d.lastPage = time.Now().Add(-time.Hour)
+	res := d.Download(context.Background(), srv.URL+"/short/profile", "a1=abc; web_session=x", false)
+	if res.Status != result.Downloaded || len(res.Posts) != 1 || res.Posts[0].WorkID != "note1" {
+		t.Fatalf("res=%+v", res)
 	}
 }

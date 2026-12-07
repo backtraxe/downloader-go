@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"regexp"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -26,23 +26,47 @@ const (
 )
 
 var (
-	userAPIBase   = "https://www.douyin.com"
-	userPagePath  = "/aweme/v1/web/aweme/post/"
-	userProfileRe = regexp.MustCompile(`(?i)^https?://(?:www\.)?douyin\.com/user/([^/?#]+)`)
+	userAPIBase  = "https://www.douyin.com"
+	userPagePath = "/aweme/v1/web/aweme/post/"
 )
 
 // IsUserProfileURL 判断是否为抖音用户主页。
 func IsUserProfileURL(rawURL string) bool {
-	return userProfileRe.MatchString(rawURL)
+	return UserProfileID(rawURL) != ""
 }
 
 // UserProfileID 提取抖音主页 URL 中的 sec_uid。
+//
+// 兼容 App 分享短链展开后的 iesdouyin.com/share/user/<sec_uid> 形式；
+// 若分享地址只有 sec_uid 查询参数，也从参数中取。
 func UserProfileID(rawURL string) string {
-	match := userProfileRe.FindStringSubmatch(rawURL)
-	if len(match) < 2 {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
 		return ""
 	}
-	return match[1]
+	host := strings.ToLower(u.Hostname())
+	path := strings.Trim(u.Path, "/")
+	lowerPath := strings.ToLower(path)
+	isDouyin := host == "douyin.com" || strings.HasSuffix(host, ".douyin.com")
+	isIesDouyin := host == "iesdouyin.com" || strings.HasSuffix(host, ".iesdouyin.com")
+
+	id := ""
+	switch {
+	case isDouyin && strings.HasPrefix(lowerPath, "user/"):
+		id = path[len("user/"):]
+	case (isDouyin || isIesDouyin) && (lowerPath == "share/user" || strings.HasPrefix(lowerPath, "share/user/")):
+		id = strings.TrimPrefix(path[len("share/user"):], "/")
+		if id == "" {
+			id = u.Query().Get("sec_uid")
+		}
+	}
+	if id == "" {
+		return ""
+	}
+	if index := strings.IndexByte(id, '/'); index >= 0 {
+		id = id[:index]
+	}
+	return id
 }
 
 func (d *Downloader) userLimit() int {
