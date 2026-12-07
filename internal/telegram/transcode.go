@@ -1,15 +1,18 @@
 package telegram
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/backtraxe/downloader-go/internal/media"
 )
@@ -32,6 +35,8 @@ const (
 	maxPhotoCompressRounds = 8
 	// photoScaleFactor 是每轮缩放比例。
 	photoScaleFactor = 0.85
+	// ffmpegProgressLogInterval 限制视频压缩进度日志频率。
+	ffmpegProgressLogInterval = 5 * time.Second
 )
 
 // jpegQualities 是 ffmpeg 的 JPEG 质量阶梯（值越小质量越高）。
@@ -107,13 +112,26 @@ func exceedsAspectRatio(width, height int) bool {
 // 由 ffmpeg 导出单帧 JPEG，再重新量尺寸；其余情况直接按体积与宽高和做
 // 缩放/质量阶梯。返回 ok=false 表示所需外部工具不可用、失败或仍超限。
 func (u *Uploader) compressPhoto(ctx context.Context, path string, format media.ImageFormat, width, height int, dimsKnown bool) (string, bool) {
+	started := time.Now()
+	inputSize := int64(0)
+	if info, statErr := os.Stat(path); statErr == nil {
+		inputSize = info.Size()
+	}
+	slog.InfoContext(ctx, "开始处理图片",
+		"path", path, "format", format, "size", inputSize,
+		"width", width, "height", height)
+
 	convert := format != media.ImageFormatJPEG && format != media.ImageFormatPNG
 	failureReason := "转换后的尺寸或体积仍不符合 Telegram 限制"
 	success := false
 	defer func() {
-		if !success {
-			slog.WarnContext(ctx, "图片转码失败，按文件发送", "path", path, "reason", failureReason)
+		cost := time.Since(started).Round(time.Millisecond)
+		if success {
+			slog.InfoContext(ctx, "图片处理完成", "path", path, "cost", cost)
+			return
 		}
+		slog.WarnContext(ctx, "图片转码失败，按文件发送",
+			"path", path, "reason", failureReason, "cost", cost)
 	}()
 
 	out, err := u.workFile(path, ".jpg")
@@ -212,7 +230,34 @@ func (u *Uploader) compressPhoto(ctx context.Context, path string, format media.
 // 视频码率，下限 200kbps；输出到 WorkDir 的 .mp4。ffprobe/ffmpeg 缺失、
 // 时长无法解析或执行失败都返回 error，调用方据此跳过该文件。返回值是
 // 临时产物，由调用方负责删除。
-func (u *Uploader) CompressVideo(ctx context.Context, path string, targetBytes int64) (string, error) {
+func (u *Uploader) CompressVideo(ctx context.Context, path string, targetBytes int64) (out string, retErr error) {
+	started := time.Now()
+	if targetBytes <= 0 {
+		targetBytes = videoTargetBytes
+	}
+	inputSize := int64(0)
+	if info, statErr := os.Stat(path); statErr == nil {
+		inputSize = info.Size()
+	}
+	slog.InfoContext(ctx, "开始压缩视频",
+		"path", path, "size", inputSize, "target", targetBytes)
+	success := false
+	defer func() {
+		cost := time.Since(started).Round(time.Millisecond)
+		if retErr != nil {
+			slog.WarnContext(ctx, "视频压缩失败", "path", path, "error", retErr, "cost", cost)
+			return
+		}
+		if success {
+			outputSize := int64(0)
+			if info, statErr := os.Stat(out); statErr == nil {
+				outputSize = info.Size()
+			}
+			slog.InfoContext(ctx, "视频压缩完成",
+				"path", path, "output", out, "size", outputSize, "cost", cost)
+		}
+	}()
+
 	probe := u.FFprobe
 	if probe == "" {
 		probe = "ffprobe"
@@ -230,25 +275,31 @@ func (u *Uploader) CompressVideo(ctx context.Context, path string, targetBytes i
 	if err != nil || duration <= 0 {
 		return "", fmt.Errorf("telegram: ffprobe %s: invalid duration %q", path, strings.TrimSpace(string(stdout)))
 	}
-	if targetBytes <= 0 {
-		targetBytes = videoTargetBytes
-	}
 	bitrate := int64(float64(targetBytes)*8/duration) - audioBitrate
 	if bitrate < 200_000 {
 		bitrate = 200_000
 	}
+	totalDuration := time.Duration(duration * float64(time.Second))
+	slog.InfoContext(ctx, "视频压缩参数",
+		"path", path, "duration", totalDuration, "video_bitrate", bitrate)
 
-	out, err := u.workFile(path, ".mp4")
+	out, err = u.workFile(path, ".mp4")
 	if err != nil {
 		return "", err
 	}
-	success := false
+	removeOnFailure := true
 	defer func() {
-		if !success {
+		if removeOnFailure {
 			_ = os.Remove(out)
 		}
 	}()
-	if err := u.runFFmpeg(ctx, []string{
+
+	reporter := &ffmpegProgressReporter{
+		ctx: ctx, path: path, total: totalDuration, last: time.Now(),
+	}
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-nostats",
+		"-progress", "pipe:1",
 		"-y",
 		"-i", path,
 		"-c:v", "libx264",
@@ -256,12 +307,14 @@ func (u *Uploader) CompressVideo(ctx context.Context, path string, targetBytes i
 		"-c:a", "aac",
 		"-b:a", "96k",
 		out,
-	}); err != nil {
+	}
+	if err := u.runFFmpegWithProgress(ctx, args, totalDuration, reporter.report); err != nil {
 		return "", err
 	}
 	if _, err := os.Stat(out); err != nil {
 		return "", fmt.Errorf("telegram: ffmpeg produced no output: %w", err)
 	}
+	removeOnFailure = false
 	success = true
 	return out, nil
 }
@@ -292,9 +345,189 @@ func (u *Uploader) runFFmpeg(ctx context.Context, args []string) error {
 	return nil
 }
 
-// runHEIFConvert 用 libheif 的工具把 HEIC/AVIF 正确合成 JPEG。
-// 不能回退到 ffmpeg 的单 hvc1 流：那是图块而不是完整主图。
-func (u *Uploader) runHEIFConvert(ctx context.Context, path, out string) error {
+// ffmpegProgress 是 -progress pipe:1 输出的一帧进度。
+type ffmpegProgress struct {
+	OutTime time.Duration
+	Percent float64
+	Size    int64
+	Speed   string
+	End     bool
+}
+
+// ffmpegProgressReporter 按固定间隔输出压缩进度，避免刷屏。
+type ffmpegProgressReporter struct {
+	ctx   context.Context
+	path  string
+	total time.Duration
+	last  time.Time
+}
+
+func (r *ffmpegProgressReporter) report(p ffmpegProgress) {
+	if p.End {
+		return
+	}
+	now := time.Now()
+	if !r.last.IsZero() && now.Sub(r.last) < ffmpegProgressLogInterval {
+		return
+	}
+	r.last = now
+
+	attrs := []any{"path", r.path, "out_time", p.OutTime}
+	if r.total > 0 {
+		attrs = append(attrs, "progress", fmt.Sprintf("%.1f%%", p.Percent))
+	}
+	if p.Speed != "" {
+		attrs = append(attrs, "speed", p.Speed)
+	}
+	if p.Size > 0 {
+		attrs = append(attrs, "size", p.Size)
+	}
+	slog.InfoContext(r.ctx, "视频压缩中", attrs...)
+}
+
+// runFFmpegWithProgress 执行 ffmpeg，并在生产环境下实时读取 -progress。
+
+// 测试注入 Runner 时仍走同一解析逻辑；生产环境从 stdout 流式读取，避免
+// 长视频压缩期间没有任何输出。
+func (u *Uploader) runFFmpegWithProgress(ctx context.Context, args []string, total time.Duration, onProgress func(ffmpegProgress)) error {
+	ffmpeg := u.FFmpeg
+	if ffmpeg == "" {
+		ffmpeg = "ffmpeg"
+	}
+	if u.Run != nil {
+		stdout, stderr, err := u.run(ctx, ffmpeg, args...)
+		parseFFmpegProgress(bytes.NewReader(stdout), total, onProgress)
+		if err != nil {
+			return fmt.Errorf("telegram: ffmpeg: %w%s", err, stderrSuffix(stderr))
+		}
+		return nil
+	}
+
+	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("telegram: ffmpeg stdout: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("telegram: ffmpeg: %w%s", err, stderrSuffix(stderr.Bytes()))
+	}
+	parseFFmpegProgress(stdout, total, onProgress)
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("telegram: ffmpeg: %w%s", err, stderrSuffix(stderr.Bytes()))
+	}
+	return nil
+}
+
+// parseFFmpegProgress 解析 -progress pipe:1 的 key=value 块。
+
+// out_time_us/out_time_ms 实际都以微秒表示；部分版本只给 out_time，需额外
+// 解析。每遇到 progress= 才回调，保证拿到的是完整的一帧进度。
+func parseFFmpegProgress(r io.Reader, total time.Duration, report func(ffmpegProgress)) {
+	if r == nil {
+		return
+	}
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	values := make(map[string]string)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		values[key] = value
+		if key != "progress" {
+			continue
+		}
+
+		p := ffmpegProgress{
+			OutTime: parseFFmpegOutTime(values),
+			Speed:   values["speed"],
+			End:     value == "end",
+		}
+		if size, err := strconv.ParseInt(values["total_size"], 10, 64); err == nil {
+			p.Size = size
+		}
+		if total > 0 {
+			p.Percent = float64(p.OutTime) / float64(total) * 100
+			if p.Percent < 0 {
+				p.Percent = 0
+			} else if p.Percent > 100 {
+				p.Percent = 100
+			}
+		}
+		if report != nil {
+			report(p)
+		}
+		values = make(map[string]string)
+	}
+}
+
+func parseFFmpegOutTime(values map[string]string) time.Duration {
+	for _, key := range []string{"out_time_us", "out_time_ms"} {
+		if raw := values[key]; raw != "" {
+			if micros, err := strconv.ParseInt(raw, 10, 64); err == nil {
+				return time.Duration(micros) * time.Microsecond
+			}
+		}
+	}
+	if raw := values["out_time"]; raw != "" {
+		if d, ok := parseClockDuration(raw); ok {
+			return d
+		}
+	}
+	return 0
+}
+
+// parseClockDuration 解析 ffmpeg 的 HH:MM:SS[.fraction] 时间戳。
+func parseClockDuration(raw string) (time.Duration, bool) {
+	parts := strings.Split(raw, ":")
+	if len(parts) != 3 {
+		return 0, false
+	}
+	hours, errH := strconv.ParseInt(parts[0], 10, 64)
+	minutes, errM := strconv.ParseInt(parts[1], 10, 64)
+	secParts := strings.SplitN(parts[2], ".", 2)
+	seconds, errS := strconv.ParseInt(secParts[0], 10, 64)
+	if errH != nil || errM != nil || errS != nil {
+		return 0, false
+	}
+	var nanos int64
+	if len(secParts) == 2 {
+		fraction := secParts[1]
+		if len(fraction) > 9 {
+			fraction = fraction[:9]
+		}
+		for len(fraction) < 9 {
+			fraction += "0"
+		}
+		nanos, _ = strconv.ParseInt(fraction, 10, 64)
+	}
+	return time.Duration(hours)*time.Hour +
+		time.Duration(minutes)*time.Minute +
+		time.Duration(seconds)*time.Second +
+		time.Duration(nanos)*time.Nanosecond, true
+}
+
+func (u *Uploader) runHEIFConvert(ctx context.Context, path, out string) (retErr error) {
+	started := time.Now()
+	success := false
+	defer func() {
+		cost := time.Since(started).Round(time.Millisecond)
+		if retErr != nil {
+			slog.WarnContext(ctx, "libheif 转换失败", "path", path, "error", retErr, "cost", cost)
+			return
+		}
+		if success {
+			slog.InfoContext(ctx, "libheif 转换完成", "path", path, "cost", cost)
+		}
+	}()
+
 	tool := u.HEIFConvert
 	if tool == "" {
 		tool = "heif-convert"
@@ -316,6 +549,7 @@ func (u *Uploader) runHEIFConvert(ctx context.Context, path, out string) error {
 			return fmt.Errorf("telegram: heif-convert: %w%s", err, stderrSuffix(stderr))
 		}
 	}
+	success = true
 	return nil
 }
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/backtraxe/downloader-go/internal/logging"
 )
@@ -78,8 +79,11 @@ func TestPreparePhotoHEICUsesHEIFConvert(t *testing.T) {
 	if st, err := os.Stat(got); err != nil || st.Size() == 0 {
 		t.Fatalf("output missing: %v", err)
 	}
-	if !strings.Contains(logs.String(), "使用 libheif 转换图片") || !strings.Contains(logs.String(), "format=heic") {
-		t.Fatalf("conversion diagnostics missing: %q", logs.String())
+	logText := logs.String()
+	for _, want := range []string{"使用 libheif 转换图片", "format=heic", "libheif 转换完成", "cost="} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("conversion diagnostics missing %q: %q", want, logText)
+		}
 	}
 }
 
@@ -364,5 +368,122 @@ func TestCompressVideoMissingTools(t *testing.T) {
 	}}
 	if _, err := u.CompressVideo(context.Background(), "v.mp4", videoTargetBytes); err == nil {
 		t.Fatal("want error")
+	}
+}
+func TestFFmpegProgressHelper(t *testing.T) {
+	if os.Getenv("GO_WANT_FFMPEG_PROGRESS_HELPER") != "1" {
+		return
+	}
+	_, _ = os.Stdout.WriteString("out_time_us=5000000\ntotal_size=123\nspeed=2.0x\nprogress=end\n")
+	os.Exit(0)
+}
+
+func TestRunFFmpegWithProgressProduction(t *testing.T) {
+	t.Setenv("GO_WANT_FFMPEG_PROGRESS_HELPER", "1")
+	u := &Uploader{FFmpeg: os.Args[0]}
+	var got []ffmpegProgress
+	err := u.runFFmpegWithProgress(
+		context.Background(),
+		[]string{"-test.run=^TestFFmpegProgressHelper$"},
+		10*time.Second,
+		func(p ffmpegProgress) { got = append(got, p) },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("progress=%+v", got)
+	}
+	p := got[0]
+	if !p.End || p.OutTime != 5*time.Second || p.Size != 123 || p.Speed != "2.0x" || p.Percent != 50 {
+		t.Fatalf("unexpected progress: %+v", p)
+	}
+}
+
+func TestParseFFmpegProgress(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+		want time.Duration
+	}{
+		{"microseconds", "out_time_us=2500000", 2500 * time.Millisecond},
+		{"legacy microseconds", "out_time_ms=2500000", 2500 * time.Millisecond},
+		{"clock", "out_time=00:00:05.500000", 5500 * time.Millisecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []ffmpegProgress
+			parseFFmpegProgress(
+				strings.NewReader(tt.line+"\ntotal_size=42\nspeed=1.5x\nprogress=continue\n"),
+				11*time.Second,
+				func(p ffmpegProgress) { got = append(got, p) },
+			)
+			if len(got) != 1 {
+				t.Fatalf("progress=%+v", got)
+			}
+			p := got[0]
+			if p.OutTime != tt.want || p.Size != 42 || p.Speed != "1.5x" || p.End {
+				t.Fatalf("unexpected progress: %+v", p)
+			}
+			wantPercent := float64(tt.want) / float64(11*time.Second) * 100
+			if p.Percent < wantPercent-0.1 || p.Percent > wantPercent+0.1 {
+				t.Fatalf("percent=%v, want about %.1f", p.Percent, wantPercent)
+			}
+		})
+	}
+}
+
+func TestFFmpegProgressReporterLogs(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(logging.New(&logs, slog.LevelInfo))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	reporter := &ffmpegProgressReporter{
+		ctx:   context.Background(),
+		path:  "v.mp4",
+		total: 10 * time.Second,
+		last:  time.Now().Add(-time.Hour),
+	}
+	reporter.report(ffmpegProgress{
+		OutTime: 5 * time.Second,
+		Percent: 50,
+		Size:    123,
+		Speed:   "2.0x",
+	})
+	out := logs.String()
+	for _, want := range []string{"视频压缩中", "progress=50.0%", "speed=2.0x", "size=123"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log %q missing %q", out, want)
+		}
+	}
+}
+
+func TestCompressVideoLogsStartAndCost(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(logging.New(&logs, slog.LevelInfo))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "v.mp4")
+	if err := os.WriteFile(src, []byte("video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	u := &Uploader{
+		FFprobe: "ffprobe",
+		FFmpeg:  "ffmpeg",
+		WorkDir: t.TempDir(),
+		Run:     recordingRunner(t, &calls),
+	}
+	if _, err := u.CompressVideo(context.Background(), src, videoTargetBytes); err != nil {
+		t.Fatal(err)
+	}
+	out := logs.String()
+	for _, want := range []string{"开始压缩视频", "视频压缩参数", "视频压缩完成", "cost="} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log %q missing %q", out, want)
+		}
 	}
 }

@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"strings"
-
 	"github.com/backtraxe/downloader-go/internal/result"
 	"github.com/backtraxe/downloader-go/internal/tgapi"
+	"log/slog"
+	"os"
+	"strings"
 )
 
 const (
@@ -109,7 +109,15 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 				}
 				generated = append(generated, compressed)
 				compressedInfo, statErr := os.Stat(compressed)
-				if statErr != nil || compressedInfo.Size() > maxUploadBytes {
+				if statErr != nil {
+					slog.WarnContext(ctx, "读取压缩产物失败",
+						"path", compressed, "error", statErr)
+					skipped = append(skipped, path)
+					continue
+				}
+				if compressedInfo.Size() > maxUploadBytes {
+					slog.WarnContext(ctx, "压缩后仍超过 Telegram 限制，已跳过",
+						"path", path, "size", compressedInfo.Size(), "limit", maxUploadBytes)
 					skipped = append(skipped, path)
 					continue
 				}

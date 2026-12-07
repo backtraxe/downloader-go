@@ -159,6 +159,13 @@ bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成
 pkg install yt-dlp ffmpeg libheif-progs
 ```
 
+## 转码日志
+
+图片转换与视频压缩会记录开始、完成/失败及耗时；视频压缩期间每 5 秒
+输出一次进度，包含已处理时长、百分比、编码速度和当前产物体积。Bot
+处理链接时，这些日志与下载、上传日志共用同一个请求 ID，便于串联排查。
+
+## HEIC 转码诊断
 ## HEIC 转码诊断
 
 HEIC/AVIF 先用 `heif-convert` 转成完整 JPEG；如果仍超出 Telegram 限制，
