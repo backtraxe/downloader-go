@@ -92,6 +92,8 @@ dl-go history forget-author <site> <author-id>
 
 直接粘贴用户主页链接或主页分享短链即可批量下载：
 
+短链区分大小写，请完整复制原始分享链接，不要改动大小写或截断参数。
+
 - 抖音：`https://www.douyin.com/user/<sec_uid>`
 - 小红书/RedNote：`https://www.xiaohongshu.com/user/profile/<user_id>`
 
