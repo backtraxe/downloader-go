@@ -236,9 +236,10 @@ func ToNetscape(text, domain string) string {
 // <dataDir>/cookies/<site>.txt（权限 0600），返回文件路径。
 //
 // douyin/bilibili/youtube/instagram/twitter 写 Netscape（yt-dlp 可读），
-// xiaohongshu 写请求头并只保留 domain 含 xiaohongshu.com 的 JSON 条目，未知
-// 站点保留请求头。Netscape 输入写 Netscape 站点时原样保存。空输入返回
-// 错误。函数不打印、不记录任何 Cookie 值。
+// xiaohongshu 写请求头并只保留 domain 含 xiaohongshu.com 的 JSON 条目；
+// JSON 数组输入额外写 cookies/xiaohongshu.cookies.json 保留域信息，供按
+// host 选取 Cookie。未知站点保留请求头。Netscape 输入写 Netscape 站点时
+// 原样保存。空输入返回错误。函数不打印、不记录任何 Cookie 值。
 func Import(dataDir, site string, r io.Reader) (string, error) {
 	raw, err := io.ReadAll(r)
 	if err != nil {
@@ -273,7 +274,27 @@ func Import(dataDir, site string, r io.Reader) (string, error) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		return "", fmt.Errorf("设置 Cookie 权限 %s: %w", path, err)
 	}
+	if site == "xiaohongshu" {
+		if err := syncXiaohongshuEntries(dataDir, text, format); err != nil {
+			return "", err
+		}
+	}
 	return path, nil
+}
+
+// syncXiaohongshuEntries 在小红书 JSON 导入时保留带域信息，供按 host 选
+// Cookie；其他输入没有域信息，删除可能残留的旧 sidecar，避免覆盖新导入。
+func syncXiaohongshuEntries(dataDir, text string, format Format) error {
+	if format == JSONCookies {
+		_, entries, ok := parseJSON(text)
+		if ok && entries != nil {
+			if filtered := entriesFromJSON(entries, xhsCookieDomains); len(filtered) > 0 {
+				_, err := WriteEntries(dataDir, "xiaohongshu", filtered)
+				return err
+			}
+		}
+	}
+	return RemoveEntries(dataDir, "xiaohongshu")
 }
 
 // Issue 描述一项 Cookie 体检缺口。

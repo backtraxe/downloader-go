@@ -1,7 +1,8 @@
 // Package sites 负责 URL 到站点名的归一化映射，以及站点 Cookie 文件定位。
 //
 // 站点识别口径与 Python 版 core/sites.py 保持一致：已知站点按根域名匹配，
-// 未知域名取最后两段；Cookie 始终位于 <dataDir>/cookies/<site>.txt。
+// 未知域名取最后两段；Cookie 始终位于 <dataDir>/cookies/<site>.txt，小红书
+// JSON 导入会额外生成 <site>.cookies.json 保存域信息。
 package sites
 
 import (
@@ -11,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/backtraxe/downloader-go/internal/cookies"
 )
 
 // ErrNoCookie 表示 Cookie 文件不存在或内容为空白。
@@ -85,4 +88,16 @@ func LoadCookie(dataDir, site string) (string, error) {
 		return "", ErrNoCookie
 	}
 	return cookie, nil
+}
+
+// LoadCookieEntries 读取带域信息的 Cookie sidecar；不存在时返回 nil, nil。
+func LoadCookieEntries(dataDir, site string) ([]cookies.Entry, error) {
+	entries, err := cookies.LoadEntries(dataDir, site)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("读取 Cookie sidecar %s: %w", cookies.EntriesPath(dataDir, site), err)
+	}
+	return entries, nil
 }

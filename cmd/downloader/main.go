@@ -92,6 +92,8 @@ func defaultDependencies(dataDir string) dependencies {
 	douyinPageDelay := envDuration("DOWNLOADER_DOUYIN_USER_PAGE_DELAY", 1500*time.Millisecond)
 	douyinWorkDelay := envDuration("DOWNLOADER_DOUYIN_USER_WORK_DELAY", 500*time.Millisecond)
 	xhsPageDelay := envDuration("DOWNLOADER_XHS_USER_PAGE_DELAY", 2*time.Second)
+	xhsNoteDelayMin := envDuration("DOWNLOADER_XHS_PAGE_DELAY_MIN", 2*time.Second)
+	xhsNoteDelayMax := envDuration("DOWNLOADER_XHS_PAGE_DELAY_MAX", 5*time.Second)
 	// 抖音后端的签名 UA 与 secure 客户端的 Chrome133 指纹保持一致。
 	douyinDownloader := &douyin.Downloader{
 		HTTP: secure, DataDir: dataDir, History: historyStore,
@@ -101,6 +103,7 @@ func defaultDependencies(dataDir string) dependencies {
 	xhsDownloader := &xhs.Downloader{
 		HTTP: secure, DataDir: dataDir, History: historyStore,
 		UserLimit: userLimit, UserPageDelay: xhsPageDelay,
+		PageDelayMin: xhsNoteDelayMin, PageDelayMax: xhsNoteDelayMax,
 	}
 	// 由后端经 App API 单独解析后注入候选。
 	coolapkDownloader := coolapk.New(dataDir, genericClient)

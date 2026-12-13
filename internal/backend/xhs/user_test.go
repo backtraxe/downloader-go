@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -273,5 +275,53 @@ func TestDownloadShortLinkToUserProfile(t *testing.T) {
 	res := d.Download(context.Background(), srv.URL+"/short/profile", "a1=abc; web_session=x", false)
 	if res.Status != result.Downloaded || len(res.Posts) != 1 || res.Posts[0].WorkID != "note1" {
 		t.Fatalf("res=%+v", res)
+	}
+}
+
+func TestDownloadUserStopsAfterRiskControl(t *testing.T) {
+	oldAPI, oldNote := xhsUserAPIBase, xhsUserNoteBase
+	t.Cleanup(func() {
+		xhsUserAPIBase, xhsUserNoteBase = oldAPI, oldNote
+	})
+
+	var note2Hits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/sns/web/v1/user_posted", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"code":    0,
+			"data": map[string]any{
+				"notes": []any{
+					map[string]any{"note_id": "note1", "xsec_token": "tok1"},
+					map[string]any{"note_id": "note2", "xsec_token": "tok2"},
+				},
+				"cursor":   "",
+				"has_more": false,
+			},
+		})
+	})
+	mux.HandleFunc("/explore/note1", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	mux.HandleFunc("/explore/note2", func(w http.ResponseWriter, r *http.Request) {
+		note2Hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := newTLSServer(t, mux)
+	defer srv.Close()
+	xhsUserAPIBase = srv.URL
+	xhsUserNoteBase = srv.URL
+
+	d := newTestDownloader(t)
+	d.UserPageDelay = time.Nanosecond
+	d.lastPage = time.Now().Add(-time.Hour)
+	res := d.DownloadUser(context.Background(), "https://www.xiaohongshu.com/user/profile/author1", "a1=abc; web_session=x", false)
+	if res.Status != result.Failed || !strings.Contains(res.Message, "冷却中") {
+		t.Fatalf("res=%+v", res)
+	}
+	if got := note2Hits.Load(); got != 0 {
+		t.Fatalf("note2 hits=%d, should stop after risk", got)
 	}
 }

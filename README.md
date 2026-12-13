@@ -167,11 +167,16 @@ bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成
 <data-dir>/
   config.json        Telegram 配置（不要提交）
   cookies/<site>.txt Cookie（不要提交）
+  cookies/xiaohongshu.cookies.json 小红书带域 Cookie（JSON 导入时生成，不要提交）
   history.json       下载历史（自动创建，不要提交）
   download/<site>[/<author>]/...   下载产物
 ```
 
 `download/`、`cookies/`、`config.json` 与历史文件均相对于数据目录解析。
+
+小红书使用 Cookie-Editor 等扩展导出的 JSON 导入时，会额外保存带域信息到
+`cookies/xiaohongshu.cookies.json`，请求按 host 选取 `acw_tc` 等 Cookie，
+避免串域；请求头或 Netscape 格式没有域信息，会删除旧 sidecar。
 
 抖音与小红书按**站点 + 作品 ID** 记录下载历史，作者 ID 单独留档；文件再按
 角色关联。作者昵称或作品标题变化不会触发重下；历史文件仍存在即跳过，只有
@@ -186,6 +191,10 @@ bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成
 小红书笔记页面请求之间会随机等待 2–5 秒，单条笔记的媒体文件并发下载为 2；
 请求笔记本页面时携带 Cookie，下载图片/视频直链时不携带 Cookie，用于降低
 触发风控的概率。
+命中 406/429/461/471 或验证页面时，进程内停止请求并冷却 10 分钟（遵循
+`Retry-After`，最长 1 小时）；主页批量任务会立即停止后续作品，避免继续
+触发风控。冷却期只做退避，不会自动绕过验证码或登录墙。
+笔记页间隔可用 `DOWNLOADER_XHS_PAGE_DELAY_MIN` / `DOWNLOADER_XHS_PAGE_DELAY_MAX` 调整（默认 2s / 5s）。
 
 小红书已把无登录态的笔记内容访问置于登录墙后（设备 Cookie 会被 302 到
 `/login`），因此 Cookie 必须来自**已登录的浏览器**并保留 `web_session`：

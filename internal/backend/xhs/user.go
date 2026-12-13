@@ -2,6 +2,7 @@ package xhs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -87,6 +88,9 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 	if d == nil || d.HTTP == nil {
 		return failed("下载客户端未配置")
 	}
+	if msg, blocked := d.riskBlocked(); blocked {
+		return failed(msg)
+	}
 	userID := UserProfileID(rawURL)
 	if userID == "" {
 		return failed("无法从用户主页 URL 提取用户 ID")
@@ -109,11 +113,30 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 	}
 
 	for page := 0; ; page++ {
+		if msg, blocked := d.riskBlocked(); blocked {
+			if len(posts) == 0 {
+				return failed(msg)
+			}
+			res := result.FromCounts(counts)
+			res.Posts = posts
+			res.Message = msg
+			return res
+		}
 		if page > 0 && !d.waitUserAPI(ctx) {
 			break
 		}
 		pageData, err := d.fetchUserPosted(ctx, userID, cursor, cookie, profileToken)
 		if err != nil {
+			if errors.Is(err, errRiskControl) {
+				if len(posts) == 0 {
+					return failed("触发小红书风控，已暂停请求，请稍后重试或刷新 Cookie")
+				}
+				counts.Failed++
+				res := result.FromCounts(counts)
+				res.Posts = posts
+				res.Message = "触发小红书风控，已暂停请求，请稍后重试或刷新 Cookie"
+				return res
+			}
 			if len(posts) == 0 {
 				return failed("获取用户作品列表失败: " + err.Error())
 			}
@@ -179,6 +202,9 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 			if ctx.Err() != nil {
 				pageCompleted = false
 			}
+			if _, blocked := d.riskBlocked(); blocked {
+				pageCompleted = false
+			}
 			if processed >= d.userLimit() {
 				limitReached = true
 				if index < len(notes)-1 {
@@ -217,6 +243,9 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 	res.Posts = posts
 	if len(posts) == 0 && res.Status == result.NoMedia {
 		res.Message = "用户主页未返回作品"
+	}
+	if msg, blocked := d.riskBlocked(); blocked {
+		res.Message = msg
 	}
 	return res
 }
@@ -268,7 +297,8 @@ func (d *Downloader) waitUserAPI(ctx context.Context) bool {
 // fetchUserPosted 拉取一页用户作品。user_posted 需要 XYW 签名；签名内容
 // 与请求 URL 使用同一组有序参数，避免 query 编码不一致。
 func (d *Downloader) fetchUserPosted(ctx context.Context, userID, cursor, cookie, profileToken string) (*xhsUserPostedResponse, error) {
-	jar, _, err := cookies.ParseMap(cookie)
+	cookieHeader := d.cookieForHost("edith.xiaohongshu.com", cookie)
+	jar, _, err := cookies.ParseMap(cookieHeader)
 	if err != nil {
 		return nil, err
 	}
@@ -305,12 +335,16 @@ func (d *Downloader) fetchUserPosted(ctx context.Context, userID, cursor, cookie
 	resp, err := d.HTTP.Get(ctx, httpclient.Request{
 		URL:    strings.TrimRight(xhsUserAPIBase, "/") + content,
 		Header: header,
-		Cookie: cookie,
+		Cookie: cookieHeader,
 	})
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Close()
+	if isRiskStatus(resp.StatusCode) {
+		d.noteRisk(fmt.Sprintf("HTTP %d", resp.StatusCode), retryAfter(resp.Header), riskVerifyURL(resp.StatusCode, resp.Header))
+		return nil, errRiskControl
+	}
 	if err := resp.RaiseForStatus(); err != nil {
 		return nil, err
 	}

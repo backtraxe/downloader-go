@@ -584,3 +584,77 @@ func TestPageRequestsHaveMinimumInterval(t *testing.T) {
 		t.Fatalf("page request interval=%s want >= 2s", elapsed)
 	}
 }
+
+func TestDownloadRiskStatusDoesNotRetryAndStartsCooldown(t *testing.T) {
+	var hits atomic.Int32
+	srv := newTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Retry-After", "120")
+		w.Header().Set("verifyuuid", "uuid-1")
+		w.Header().Set("verifytype", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte("rate limited"))
+	}))
+	defer srv.Close()
+
+	oldHosts := directNoteHosts
+	directNoteHosts = []string{"127.0.0.1"}
+	t.Cleanup(func() { directNoteHosts = oldHosts })
+
+	d := newTestDownloader(t)
+	res := d.Download(context.Background(), srv.URL+"/explore/note1?xsec_token=tok", "a1=abc", false)
+	if res.Status != result.Failed {
+		t.Fatalf("first status=%s message=%s", res.Status, res.Message)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("hits=%d, 429 should not be retried", got)
+	}
+	res = d.Download(context.Background(), srv.URL+"/explore/note1?xsec_token=tok", "a1=abc", false)
+	if res.Status != result.Failed || !strings.Contains(res.Message, "冷却中") {
+		t.Fatalf("second status=%s message=%s", res.Status, res.Message)
+	}
+	if !strings.Contains(res.Message, "website-login/captcha") || !strings.Contains(res.Message, "verifyUuid=uuid-1") {
+		t.Fatalf("verification link missing: %s", res.Message)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("cooldown should skip request, hits=%d", got)
+	}
+}
+
+func TestRetryAfterParsing(t *testing.T) {
+	header := http.Header{}
+	if got := retryAfter(header); got != 0 {
+		t.Fatalf("empty header=%v", got)
+	}
+	header.Set("Retry-After", "120")
+	if got := retryAfter(header); got != 2*time.Minute {
+		t.Fatalf("seconds=%v", got)
+	}
+	header.Set("Retry-After", "bad")
+	if got := retryAfter(header); got != 0 {
+		t.Fatalf("invalid=%v", got)
+	}
+}
+
+func TestPageDelays(t *testing.T) {
+	d := &Downloader{}
+	minDelay, maxDelay := d.pageDelays()
+	if minDelay != pageDelayMin || maxDelay != pageDelayMax {
+		t.Fatalf("defaults=(%v,%v)", minDelay, maxDelay)
+	}
+	d.PageDelayMin = 3 * time.Second
+	d.PageDelayMax = time.Second
+	minDelay, maxDelay = d.pageDelays()
+	if minDelay != 3*time.Second || maxDelay != 3*time.Second {
+		t.Fatalf("clamped=(%v,%v)", minDelay, maxDelay)
+	}
+}
+
+func TestIsRiskStatus(t *testing.T) {
+	cases := map[int]bool{406: true, 429: true, 461: true, 471: true, 403: false, 500: false}
+	for code, want := range cases {
+		if got := isRiskStatus(code); got != want {
+			t.Fatalf("isRiskStatus(%d)=%v want %v", code, got, want)
+		}
+	}
+}

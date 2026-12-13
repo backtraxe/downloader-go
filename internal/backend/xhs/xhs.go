@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,13 +33,19 @@ const (
 	downloadConcurrency = 2
 
 	// pageAttempts 是页面请求的总尝试次数（含首次）；瞬时网络错误与
-	// 429/5xx 按 pageBackoff 退避。
+	// 5xx 按 pageBackoff 退避，406/429/461/471 直接进入风控冷却。
 	pageAttempts = 3
 
 	// pageDelayMin / pageDelayMax 是连续两个笔记页请求之间的随机间隔。
 	pageDelayMin = 2 * time.Second
 	pageDelayMax = 5 * time.Second
+
+	// defaultRiskCooldown 是命中风控后的进程内冷却时间。
+	defaultRiskCooldown = 10 * time.Minute
 )
+
+// errRiskControl 标记命中风控，调用方应停止后续请求。
+var errRiskControl = errors.New("xiaohongshu risk control")
 
 // pageBackoff 是页面请求失败后每次重试前的等待时间。
 var pageBackoff = []time.Duration{300 * time.Millisecond, 600 * time.Millisecond}
@@ -107,10 +114,92 @@ type Downloader struct {
 	UserLimit int
 	// UserPageDelay 是用户作品分页间隔；<=0 使用默认 2 秒。
 	UserPageDelay time.Duration
+	// PageDelayMin/PageDelayMax 是笔记页请求间隔；<=0 使用默认 2–5 秒。
+	PageDelayMin time.Duration
+	PageDelayMax time.Duration
 
 	// pageMu 保护 lastPageAt，限制进程内连续笔记页请求的节奏。
 	pageMu   sync.Mutex
 	lastPage time.Time
+
+	// riskMu 保护 riskUntil/riskReason/riskVerifyURL；命中风控后进程内暂停请求。
+	riskMu        sync.Mutex
+	riskUntil     time.Time
+	riskReason    string
+	riskVerifyURL string
+}
+
+// riskBlocked 返回当前是否处于风控冷却期及可直接展示的提示。
+func (d *Downloader) riskBlocked() (string, bool) {
+	if d == nil {
+		return "", false
+	}
+	d.riskMu.Lock()
+	defer d.riskMu.Unlock()
+	if d.riskUntil.IsZero() {
+		return "", false
+	}
+	remaining := time.Until(d.riskUntil)
+	if remaining <= 0 {
+		d.riskUntil = time.Time{}
+		d.riskReason = ""
+		d.riskVerifyURL = ""
+		return "", false
+	}
+	msg := fmt.Sprintf("小红书风控冷却中（%s），%s 后再试；请先在浏览器完成验证或刷新 Cookie",
+		d.riskReason, remaining.Round(time.Second))
+	if d.riskVerifyURL != "" {
+		msg += "；验证链接：" + d.riskVerifyURL
+	}
+	return msg, true
+}
+
+// noteRisk 记录一次风控命中，冷却期内不再发起新的小红书请求。
+func (d *Downloader) noteRisk(reason string, retryAfter time.Duration, verifyURL string) {
+	if d == nil {
+		return
+	}
+	if retryAfter < 0 {
+		retryAfter = 0
+	}
+	if retryAfter > time.Hour {
+		retryAfter = time.Hour
+	}
+	cooldown := defaultRiskCooldown
+	if retryAfter > cooldown {
+		cooldown = retryAfter
+	}
+	d.riskMu.Lock()
+	defer d.riskMu.Unlock()
+	until := time.Now().Add(cooldown)
+	if until.After(d.riskUntil) {
+		d.riskUntil = until
+		d.riskReason = reason
+	}
+	if verifyURL != "" {
+		d.riskVerifyURL = verifyURL
+	}
+}
+
+// isRiskStatus 判断是否应立即停止重试并进入冷却的状态码。
+func isRiskStatus(code int) bool {
+	return code == http.StatusNotAcceptable || code == http.StatusTooManyRequests || code == 461 || code == 471
+}
+
+// riskVerifyURL 从 461/471 响应头提取人工验证链接；缺少 uuid 时返回空。
+func riskVerifyURL(status int, header http.Header) string {
+	uuid := strings.TrimSpace(header.Get("verifyuuid"))
+	if uuid == "" {
+		return ""
+	}
+	query := url.Values{}
+	query.Set("redirectPath", "https://www.xiaohongshu.com/explore")
+	query.Set("verifyUuid", uuid)
+	if verifyType := strings.TrimSpace(header.Get("verifytype")); verifyType != "" {
+		query.Set("verifyType", verifyType)
+	}
+	query.Set("verifyBiz", strconv.Itoa(status))
+	return "https://www.xiaohongshu.com/website-login/captcha?" + query.Encode()
 }
 
 // Download 下载小红书笔记的全部媒体（图片、实况视频、笔记级视频）。
@@ -123,6 +212,9 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 	}
 	if d == nil || d.HTTP == nil {
 		return failed("下载客户端未配置")
+	}
+	if msg, blocked := d.riskBlocked(); blocked {
+		return failed(msg)
 	}
 	rawURL = unwrapLoginRedirect(rawURL)
 	// 主页链接与笔记链接共用下载入口，直接交回主页批量流程，避免被
@@ -145,6 +237,9 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 	if !isDirectNoteURL(rawURL) {
 		resolved, err := d.resolveShortLink(ctx, rawURL)
 		if err != nil {
+			if errors.Is(err, errRiskControl) {
+				return failed("触发小红书风控，已暂停请求，请稍后重试或刷新 Cookie")
+			}
 			return failed("请求失败（网络异常或 Cookie/风控问题）")
 		}
 		pageURL = resolved
@@ -167,7 +262,13 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 		finalURL = rawURL
 	}
 
-	if status == 461 || status == 471 || detectRiskControl(html, finalURL) {
+	if isRiskStatus(status) {
+		return failed("触发风控拦截或 Cookie 已失效（请在浏览器完成验证或刷新 Cookie 后重试）")
+	}
+	if detectRiskControl(html, finalURL) {
+		if reason := riskPageReason(html, finalURL); reason != "" {
+			d.noteRisk(reason, 0, "")
+		}
 		return failed("触发风控拦截或 Cookie 已失效（请在浏览器完成验证或刷新 Cookie 后重试）")
 	}
 	// 缺 token/过期 token 被风控落地（error_code=300031）必须先于
@@ -243,7 +344,7 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 // resolveShortLink 不带 Cookie 请求短链，跟随重定向后返回最终 URL。
 //
 // 只看最终地址，不读取响应体：页面内容随后带着 Cookie 再请求一次。
-// 瞬时网络错误与 429/5xx 按 pageBackoff 重试，策略与 fetchPage 一致。
+// 瞬时网络错误与 5xx 按 pageBackoff 重试；406/429/461/471 直接进入风控冷却。
 func (d *Downloader) resolveShortLink(ctx context.Context, rawURL string) (string, error) {
 	var lastErr error
 	status := 0
@@ -265,6 +366,11 @@ func (d *Downloader) resolveShortLink(ctx context.Context, rawURL string) (strin
 		if resp.URL != nil && resp.URL.String() != "" {
 			finalURL = resp.URL.String()
 		}
+		if isRiskStatus(status) {
+			d.noteRisk(fmt.Sprintf("HTTP %d", status), retryAfter(resp.Header), riskVerifyURL(status, resp.Header))
+			_ = resp.Close()
+			return "", errRiskControl
+		}
 		_ = resp.Close()
 		if d.canRetry(ctx, attempt) && httpclient.IsTransientStatus(status) {
 			time.Sleep(backoffFor(attempt))
@@ -277,13 +383,14 @@ func (d *Downloader) resolveShortLink(ctx context.Context, rawURL string) (strin
 
 // fetchPage 请求笔记页并跟随重定向，返回响应体、最终 URL 与状态码。
 func (d *Downloader) fetchPage(ctx context.Context, rawURL, cookie string) ([]byte, string, int, error) {
+	cookieHeader := d.cookieForHost(hostOf(rawURL), cookie)
 	var lastErr error
 	status := 0
 	for attempt := 0; attempt < pageAttempts; attempt++ {
 		resp, err := d.HTTP.Get(ctx, httpclient.Request{
 			URL:    ensureHTTPS(rawURL),
 			Header: pageHeaders(),
-			Cookie: cookie,
+			Cookie: cookieHeader,
 		})
 		if err != nil {
 			lastErr = err
@@ -308,6 +415,10 @@ func (d *Downloader) fetchPage(ctx context.Context, rawURL, cookie string) ([]by
 				continue
 			}
 			return nil, finalURL, status, readErr
+		}
+		if isRiskStatus(status) {
+			d.noteRisk(fmt.Sprintf("HTTP %d", status), retryAfter(resp.Header), riskVerifyURL(status, resp.Header))
+			return body, finalURL, status, nil
 		}
 		if d.canRetry(ctx, attempt) && httpclient.IsTransientStatus(status) {
 			time.Sleep(backoffFor(attempt))
@@ -337,13 +448,55 @@ func backoffFor(attempt int) time.Duration {
 	return pageBackoff[attempt]
 }
 
-// waitPage 让连续笔记页请求间隔 2–5 秒，返回是否可以继续。
+// retryAfter 解析 Retry-After，支持秒数与 HTTP 日期；无效时返回 0。
+func retryAfter(header http.Header) time.Duration {
+	if header == nil {
+		return 0
+	}
+	value := strings.TrimSpace(header.Get("Retry-After"))
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if when, err := http.ParseTime(value); err == nil {
+		if d := time.Until(when); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+// pageDelays 返回笔记页请求间隔，配置非法时回退到默认 2–5 秒。
+func (d *Downloader) pageDelays() (time.Duration, time.Duration) {
+	minDelay, maxDelay := pageDelayMin, pageDelayMax
+	if d.PageDelayMin > 0 {
+		minDelay = d.PageDelayMin
+	}
+	if d.PageDelayMax > 0 {
+		maxDelay = d.PageDelayMax
+	}
+	if maxDelay < minDelay {
+		maxDelay = minDelay
+	}
+	return minDelay, maxDelay
+}
+
+// waitPage 让连续笔记页请求按配置间隔等待，返回是否可以继续。
 func (d *Downloader) waitPage(ctx context.Context) bool {
 	d.pageMu.Lock()
 	defer d.pageMu.Unlock()
 
 	if !d.lastPage.IsZero() {
-		target := pageDelayMin + time.Duration(rand.N(int(pageDelayMax-pageDelayMin)))
+		minDelay, maxDelay := d.pageDelays()
+		target := minDelay
+		if span := maxDelay - minDelay; span > 0 {
+			target += time.Duration(rand.N(int(span)))
+		}
 		if wait := target - time.Since(d.lastPage); wait > 0 {
 			timer := time.NewTimer(wait)
 			select {
@@ -599,22 +752,36 @@ func resolveBasename(note *Note) string {
 	return "xhs"
 }
 
-// detectRiskControl 综合状态码、文案与重定向落地页判断是否触发风控。
+// riskPageReason 返回需要冷却的验证类风控原因；登录墙不计入，避免普通
+// 未登录状态也进入长时间冷却。
+func riskPageReason(html, finalURL string) string {
+	if strings.Contains(html, "验证码") || strings.Contains(html, "访问过于频繁") {
+		return "验证页面"
+	}
+	u, err := url.Parse(strings.ToLower(finalURL))
+	if err != nil {
+		return ""
+	}
+	hostpath := u.Host + u.Path
+	if strings.Contains(hostpath, "verify") || strings.Contains(hostpath, "captcha") {
+		return "验证页面"
+	}
+	return ""
+}
+
+// detectRiskControl 综合文案与重定向落地页判断是否触发风控或登录墙。
 //
 // 重定向只看 host+path，不看 query：小红书 404 落地页的 query 带
 // verifyMsg=，全串匹配会误报成验证页并掩盖真实原因。
 func detectRiskControl(html, finalURL string) bool {
-	if strings.Contains(html, "验证码") || strings.Contains(html, "访问过于频繁") {
+	if riskPageReason(html, finalURL) != "" {
 		return true
 	}
 	u, err := url.Parse(strings.ToLower(finalURL))
 	if err != nil {
 		return false
 	}
-	hostpath := u.Host + u.Path
-	return strings.Contains(hostpath, "verify") ||
-		strings.Contains(hostpath, "/login") ||
-		strings.Contains(hostpath, "captcha")
+	return strings.Contains(u.Host+u.Path, "/login")
 }
 
 // detectMissingXsecToken 检测裸/过期 token 被风控落到 404 页（300031）。
