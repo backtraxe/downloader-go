@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -33,6 +34,11 @@ type FileInfo struct {
 	// SegmentIndex/SegmentTotal 标记切分片段的序号与总数；Total > 1 时有效。
 	SegmentIndex int
 	SegmentTotal int
+	// SegmentStart/SegmentEnd/HasSegmentRange 标记切分片段在原视频中的
+	// 时间范围；HasSegmentRange 为 false 时只显示分段序号。
+	SegmentStart    time.Duration
+	SegmentEnd      time.Duration
+	HasSegmentRange bool
 }
 
 // Classify 按扩展名判断文件的发送类别。

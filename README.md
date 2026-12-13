@@ -87,6 +87,9 @@ dl-go history forget-author <site> <author-id>
 B 站短链支持 `b23.tv` 与 `bili2233.cn`，会先展开再交由 yt-dlp 处理。
 发送 `/force <链接>` 可强制重新下载已存在的历史内容并回传，`/force` 后也可换行
 写链接；`/forceable` 等普通文本不会触发强制下载。
+上传失败时发送 `/reupload` 可直接重传本聊天最近一次失败的产物，不重新
+下载；记录只保存在进程内，重启后需重发链接。
+
 酷安页面把 `.jpg.m.jpg` 压缩图归一化成原始 `.jpg`；实况图还会经酷安 App API
 解析出对应视频并一并保存，解析不到时只下载图片，不影响结果。
 ### 用户主页批量下载
@@ -226,7 +229,7 @@ pkg install yt-dlp ffmpeg libheif-progs
 切分片段按相册请求总体积约 49MiB 分组发送；Telegram 限制的是整个
 multipart 请求而非单个文件，因此超过 50MiB 的视频无法放进同一条消息，
 切分只保证上传成功，不会把多片段强塞进一个相册；每个片段的 caption
-会标注 `分段 i/n`，便于按顺序查看。
+会标注 `分段 i/n` 与 `HH:MM:SS-HH:MM:SS` 时间范围，便于按顺序查看。
 
 ## HEIC 转码诊断
 

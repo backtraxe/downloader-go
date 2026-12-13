@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/backtraxe/downloader-go/internal/config"
@@ -34,7 +35,7 @@ const (
 	requestTimeout = 60 * time.Second
 
 	// helpText 是 /start 与 /help 的回复。
-	helpText = "发链接即可：小红书 / 抖音图文或视频 / bilibili / youtube / instagram / x / 任意网页。产物会以相册或视频回传，caption 带 #作者 标签方便搜索。\n/caption N <链接> 指定每组 caption 位置。\n/force [N] <链接> 强制重下并回传，可选指定 caption 位置。"
+	helpText = "发链接即可：小红书 / 抖音图文或视频 / bilibili / youtube / instagram / x / 任意网页。产物会以相册或视频回传，caption 带 #作者 标签方便搜索。\n/caption N <链接> 指定每组 caption 位置。\n/force [N] <链接> 强制重下并回传，可选指定 caption 位置。\n/reupload 重新上传本聊天最近一次失败的产物（不重新下载）"
 	// noURLText 是消息中没有链接时的回复。
 	noURLText = "没识别到链接，直接发链接（可带分享文案）即可。"
 	// captionUsageText 是非法 /caption 命令的用法提示。
@@ -43,6 +44,10 @@ const (
 	skippedText = "没有新产物——该内容此前已下载过"
 	// noNewFilesText 是下载状态成功但没有产物时的回复。
 	noNewFilesText = "没有新产物——可能此前已下载过，或产物被过滤。"
+	// reuploadUsageText 是 /reupload 带参数时的用法提示。
+	reuploadUsageText = "用法：/reupload"
+	// noFailedUploadText 是没有可重试产物时的回复。
+	noFailedUploadText = "没有可重新上传的失败记录。"
 )
 
 // Bot 是长轮询机器人：收到链接后下载并把产物回传到同一聊天。
@@ -50,6 +55,12 @@ const (
 // Config 提供 token、白名单与过程消息 TTL；Dispatch 与 Uploader 分别
 // 负责下载和上传，测试可替换为替身。AfterFunc 默认 time.AfterFunc，
 // 测试可注入以观察删除调度。
+// failedUpload 保存一次上传失败的产物，供 /reupload 直接重试。
+type failedUpload struct {
+	posts        []result.Post
+	captionIndex int
+}
+
 type Bot struct {
 	API       *tgapi.Client
 	Config    config.Telegram
@@ -57,6 +68,111 @@ type Bot struct {
 	Dispatch  func(ctx context.Context, url string, force bool) result.Result
 	Uploader  *Uploader
 	AfterFunc func(time.Duration, func()) *time.Timer
+
+	failedMu      sync.Mutex
+	failedUploads map[string]failedUpload
+}
+
+// postKey 为失败产物生成去重键：优先站点作品 ID，缺失时用文件列表。
+func postKey(post result.Post) string {
+	if post.WorkID != "" {
+		return post.Site + "\x00" + post.WorkID
+	}
+	return strings.Join(post.Files, "\x00")
+}
+
+// rememberFailedUploads 追加保存某聊天上传失败的产物；同作品覆盖旧记录。
+func (b *Bot) rememberFailedUploads(chatID string, posts []result.Post, captionIndex int) {
+	if len(posts) == 0 {
+		return
+	}
+	b.failedMu.Lock()
+	defer b.failedMu.Unlock()
+	if b.failedUploads == nil {
+		b.failedUploads = make(map[string]failedUpload)
+	}
+	entry := b.failedUploads[chatID]
+	for _, post := range posts {
+		key := postKey(post)
+		replaced := false
+		for i, existing := range entry.posts {
+			if postKey(existing) == key {
+				entry.posts[i] = post
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			entry.posts = append(entry.posts, post)
+		}
+	}
+	entry.captionIndex = captionIndex
+	b.failedUploads[chatID] = entry
+}
+
+// failedUploadFor 返回某聊天待重试的产物副本。
+func (b *Bot) failedUploadFor(chatID string) (failedUpload, bool) {
+	b.failedMu.Lock()
+	defer b.failedMu.Unlock()
+	entry, ok := b.failedUploads[chatID]
+	if !ok || len(entry.posts) == 0 {
+		return failedUpload{}, false
+	}
+	entry.posts = append([]result.Post(nil), entry.posts...)
+	return entry, true
+}
+
+// replaceFailedUploads 用重试后仍失败的产物替换记录；空列表清除记录。
+func (b *Bot) replaceFailedUploads(chatID string, posts []result.Post, captionIndex int) {
+	b.failedMu.Lock()
+	defer b.failedMu.Unlock()
+	if len(posts) == 0 {
+		delete(b.failedUploads, chatID)
+		return
+	}
+	if b.failedUploads == nil {
+		b.failedUploads = make(map[string]failedUpload)
+	}
+	b.failedUploads[chatID] = failedUpload{
+		posts:        append([]result.Post(nil), posts...),
+		captionIndex: captionIndex,
+	}
+}
+
+// handleReupload 重新上传本聊天最近一次失败的产物，不触发下载。
+func (b *Bot) handleReupload(ctx context.Context, chatID string) error {
+	entry, ok := b.failedUploadFor(chatID)
+	if !ok {
+		return b.reply(ctx, chatID, noFailedUploadText)
+	}
+	if b.Uploader == nil {
+		return b.reply(ctx, chatID, "上传器未配置")
+	}
+	sent := 0
+	var remaining []result.Post
+	var skippedPaths []string
+	for _, post := range entry.posts {
+		n, skipped, err := b.Uploader.SendWithOptions(ctx, chatID, post, SendOptions{CaptionIndex: entry.captionIndex})
+		sent += n
+		skippedPaths = append(skippedPaths, skipped...)
+		if err != nil {
+			remaining = append(remaining, post)
+			if replyErr := b.reply(ctx, chatID, "重新上传失败："+err.Error()); replyErr != nil {
+				return replyErr
+			}
+			continue
+		}
+	}
+	b.replaceFailedUploads(chatID, remaining, entry.captionIndex)
+	if len(remaining) == 0 {
+		msg := fmt.Sprintf("重新上传完成：%d 项已回传", sent)
+		if len(skippedPaths) > 0 {
+			msg += fmt.Sprintf("，%d 项超限跳过", len(skippedPaths))
+		}
+		return b.reply(ctx, chatID, msg)
+	}
+	return b.reply(ctx, chatID, fmt.Sprintf(
+		"重新上传部分成功：%d 项已回传，%d 项仍失败，可再次 /reupload", sent, len(remaining)))
 }
 
 // Run 启动长轮询循环，直到 ctx 被取消。
@@ -200,6 +316,12 @@ func (b *Bot) HandleMessage(ctx context.Context, msg tgapi.Message) error {
 	if text == "" {
 		return nil
 	}
+	if fields := strings.Fields(text); len(fields) > 0 && fields[0] == "/reupload" {
+		if len(fields) > 1 {
+			return b.reply(ctx, chatID, reuploadUsageText)
+		}
+		return b.handleReupload(ctx, chatID)
+	}
 
 	// 仅识别独立的首字段命令；/forceable 和 /captionable 仍按普通链接消息处理。
 	remaining, force, captionIndex, valid := parseShareCommand(text)
@@ -264,12 +386,15 @@ func (b *Bot) HandleMessage(ctx context.Context, msg tgapi.Message) error {
 
 		sent, failed := 0, 0
 		var skippedPaths []string
+		var failedPosts []result.Post
 		uploadStarted := time.Now()
 		for _, post := range res.Posts {
 			n, skippedFiles, err := b.Uploader.SendWithOptions(reqCtx, chatID, post, SendOptions{CaptionIndex: captionIndex})
 			sent += n
 			skippedPaths = append(skippedPaths, skippedFiles...)
 			if err != nil {
+				failedPosts = append(failedPosts, post)
+				b.rememberFailedUploads(chatID, failedPosts, captionIndex)
 				// skipped 是超限等明确未发送项，不应计入失败；其余才是
 				// 本次未回传（出错或未尝试）的文件数。切分后 n 是输出片段数，
 				// 可能大于源文件数，此时至少记 1 个失败，避免误报“完成”。
@@ -298,6 +423,9 @@ func (b *Bot) HandleMessage(ctx context.Context, msg tgapi.Message) error {
 		}
 		if len(skippedPaths) > 0 {
 			completion += fmt.Sprintf("，%d 项超限跳过", len(skippedPaths))
+		}
+		if failed > 0 {
+			completion += "；发送 /reupload 可重新上传"
 		}
 		if (res.Status == result.Partial || res.Status == result.Failed) && res.Message != "" {
 			completion += "（" + res.Message + "）"

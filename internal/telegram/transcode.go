@@ -260,6 +260,48 @@ func (u *Uploader) SplitVideo(ctx context.Context, path string, targetBytes int6
 	return segments, retErr
 }
 
+// probeDuration 用 ffprobe 读取媒体时长。
+func (u *Uploader) probeDuration(ctx context.Context, path string) (time.Duration, error) {
+	probe := u.FFprobe
+	if probe == "" {
+		probe = "ffprobe"
+	}
+	stdout, stderr, err := u.run(ctx, probe,
+		"-v", "error",
+		"-show_entries", "format=duration",
+		"-of", "default=nw=1:nk=1",
+		path,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("telegram: ffprobe %s: %w%s", path, err, stderrSuffix(stderr))
+	}
+	seconds, err := strconv.ParseFloat(strings.TrimSpace(string(stdout)), 64)
+	if err != nil || seconds <= 0 {
+		return 0, fmt.Errorf("telegram: ffprobe %s: invalid duration %q", path, strings.TrimSpace(string(stdout)))
+	}
+	return time.Duration(seconds * float64(time.Second)), nil
+}
+
+type segmentRange struct {
+	start time.Duration
+	end   time.Duration
+}
+
+// segmentRanges 按成片实际时长计算累计时间范围；任一片探测失败返回 nil。
+func (u *Uploader) segmentRanges(ctx context.Context, segments []string) []segmentRange {
+	ranges := make([]segmentRange, len(segments))
+	var start time.Duration
+	for i, segment := range segments {
+		duration, err := u.probeDuration(ctx, segment)
+		if err != nil {
+			return nil
+		}
+		ranges[i] = segmentRange{start: start, end: start + duration}
+		start += duration
+	}
+	return ranges
+}
+
 // splitVideo 执行一次时间片切分，并递归细分超过 50MiB 的产物。
 func (u *Uploader) splitVideo(ctx context.Context, path string, targetBytes int64, depth int) ([]string, error) {
 	if targetBytes <= 0 {
@@ -273,24 +315,11 @@ func (u *Uploader) splitVideo(ctx context.Context, path string, targetBytes int6
 		return nil, fmt.Errorf("telegram: 视频为空: %s", path)
 	}
 
-	probe := u.FFprobe
-	if probe == "" {
-		probe = "ffprobe"
-	}
-	stdout, stderr, err := u.run(ctx, probe,
-		"-v", "error",
-		"-show_entries", "format=duration",
-		"-of", "default=nw=1:nk=1",
-		path,
-	)
+	totalDuration, err := u.probeDuration(ctx, path)
 	if err != nil {
-		return nil, fmt.Errorf("telegram: ffprobe %s: %w%s", path, err, stderrSuffix(stderr))
+		return nil, err
 	}
-	duration, err := strconv.ParseFloat(strings.TrimSpace(string(stdout)), 64)
-	if err != nil || duration <= 0 {
-		return nil, fmt.Errorf("telegram: ffprobe %s: invalid duration %q", path, strings.TrimSpace(string(stdout)))
-	}
-	totalDuration := time.Duration(duration * float64(time.Second))
+	duration := totalDuration.Seconds()
 	segmentSeconds := float64(targetBytes) * duration / float64(info.Size())
 	if segmentSeconds < 0.05 {
 		segmentSeconds = 0.05

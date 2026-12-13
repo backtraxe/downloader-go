@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/backtraxe/downloader-go/internal/result"
 	"github.com/backtraxe/downloader-go/internal/tgapi"
@@ -569,10 +570,25 @@ func TestSendSplitVideoSegmentsRespectUploadLimit(t *testing.T) {
 	defer srv.Close()
 
 	var calls [][]string
+	base := splitRunner(t, &calls, []int64{45 << 20, 15 << 20})
+	run := func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+		if name == "ffprobe" {
+			target := args[len(args)-1]
+			switch {
+			case strings.HasSuffix(target, "_000.mp4"):
+				return []byte("60\n"), nil, nil
+			case strings.HasSuffix(target, "_001.mp4"):
+				return []byte("30\n"), nil, nil
+			default:
+				return []byte("90\n"), nil, nil
+			}
+		}
+		return base(ctx, name, args...)
+	}
 	u := &Uploader{
 		API:     &tgapi.Client{Token: "test", BaseURL: srv.URL, HTTP: srv.Client()},
 		WorkDir: t.TempDir(),
-		Run:     splitRunner(t, &calls, []int64{45 << 20, 15 << 20}),
+		Run:     run,
 	}
 	sent, skipped, err := u.Send(context.Background(), "123", result.Post{
 		Site: "douyin", Author: "甲", Title: "大视频", Files: []string{big},
@@ -591,10 +607,30 @@ func TestSendSplitVideoSegmentsRespectUploadLimit(t *testing.T) {
 	if len(captions) != 2 {
 		t.Fatalf("captions=%v", captions)
 	}
+	want := []string{
+		"分段 1/2 00:00:00-00:01:00",
+		"分段 2/2 00:01:00-00:01:30",
+	}
 	for i, caption := range captions {
-		want := fmt.Sprintf("分段 %d/2", i+1)
-		if !strings.Contains(caption, want) || !strings.Contains(caption, "大视频") {
-			t.Fatalf("segment %d caption=%q want %q", i, caption, want)
+		if !strings.Contains(caption, want[i]) || !strings.Contains(caption, "大视频") {
+			t.Fatalf("segment %d caption=%q want %q", i, caption, want[i])
+		}
+	}
+}
+
+func TestFormatTimestamp(t *testing.T) {
+	cases := map[time.Duration]string{
+		0:                  "00:00:00",
+		59 * time.Second:   "00:00:59",
+		60 * time.Second:   "00:01:00",
+		3599 * time.Second: "00:59:59",
+		3600 * time.Second: "01:00:00",
+		3661 * time.Second: "01:01:01",
+		-time.Second:       "00:00:00",
+	}
+	for duration, want := range cases {
+		if got := formatTimestamp(duration); got != want {
+			t.Fatalf("formatTimestamp(%v)=%q want %q", duration, got, want)
 		}
 	}
 }

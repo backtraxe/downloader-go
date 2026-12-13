@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 )
 
 const (
@@ -114,15 +115,28 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 				}
 				generated = append(generated, segments...)
 				total := len(segments)
+				var ranges []segmentRange
+				if total > 1 {
+					ranges = u.segmentRanges(ctx, segments)
+					if len(ranges) == 0 {
+						slog.WarnContext(ctx, "读取切分片段时长失败，分段标记将省略时间范围", "path", path)
+					}
+				}
 				for i, segment := range segments {
 					segmentInfo, statErr := os.Stat(segment)
 					if statErr != nil {
 						return sent, skipped, fmt.Errorf("telegram: stat %s: %w", segment, statErr)
 					}
-					media = append(media, FileInfo{
+					info := FileInfo{
 						Path: segment, Size: segmentInfo.Size(), Kind: Video,
 						SegmentIndex: i + 1, SegmentTotal: total,
-					})
+					}
+					if len(ranges) == total {
+						info.SegmentStart = ranges[i].start
+						info.SegmentEnd = ranges[i].end
+						info.HasSegmentRange = true
+					}
+					media = append(media, info)
 				}
 				continue
 			}
@@ -183,6 +197,9 @@ func captionForFile(file FileInfo, base string) string {
 	caption := base
 	if file.SegmentTotal > 1 && file.SegmentIndex > 0 {
 		label := fmt.Sprintf("分段 %d/%d", file.SegmentIndex, file.SegmentTotal)
+		if file.HasSegmentRange {
+			label += " " + formatTimestamp(file.SegmentStart) + "-" + formatTimestamp(file.SegmentEnd)
+		}
 		if caption == "" {
 			caption = label
 		} else {
@@ -190,6 +207,15 @@ func captionForFile(file FileInfo, base string) string {
 		}
 	}
 	return truncateCaption(caption)
+}
+
+// formatTimestamp 把时长格式化为 HH:MM:SS，用于分段范围标注。
+func formatTimestamp(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	total := int64(d.Round(time.Second) / time.Second)
+	return fmt.Sprintf("%02d:%02d:%02d", total/3600, (total%3600)/60, total%60)
 }
 
 // sendGroup 发送一个相册分组。
