@@ -519,14 +519,18 @@ func TestSendSplitsLargeVideo(t *testing.T) {
 	if len(rec.albums) != 1 || len(rec.albums[0]) != 2 {
 		t.Fatalf("albums=%v", rec.albums)
 	}
-	for _, item := range rec.albums[0] {
+	for i, item := range rec.albums[0] {
 		if item.Type != "video" {
 			t.Fatalf("segment type=%q", item.Type)
+		}
+		want := fmt.Sprintf("分段 %d/2", i+1)
+		if !strings.Contains(item.Caption, want) {
+			t.Fatalf("segment %d caption=%q want %q", i, item.Caption, want)
 		}
 	}
 }
 
-func TestSendSplitVideoSegmentsStayInOneAlbum(t *testing.T) {
+func TestSendSplitVideoSegmentsRespectUploadLimit(t *testing.T) {
 	dir := t.TempDir()
 	big := filepath.Join(dir, "big.mp4")
 	f, err := os.Create(big)
@@ -540,8 +544,28 @@ func TestSendSplitVideoSegmentsStayInOneAlbum(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rec := &uploadRecorder{}
-	srv := httptest.NewServer(http.HandlerFunc(rec.handler))
+	const limit = 50 << 20
+	requests := 0
+	var captions []string
+	var captionsMu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		if req.ContentLength > limit {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": false, "error_code": 413, "description": "Request Entity Too Large",
+			})
+			return
+		}
+		_ = req.ParseMultipartForm(1 << 20)
+		captionsMu.Lock()
+		captions = append(captions, req.FormValue("caption"))
+		captionsMu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true, "result": map[string]any{"message_id": 1},
+		})
+	}))
 	defer srv.Close()
 
 	var calls [][]string
@@ -554,17 +578,23 @@ func TestSendSplitVideoSegmentsStayInOneAlbum(t *testing.T) {
 		Site: "douyin", Author: "甲", Title: "大视频", Files: []string{big},
 	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Send() error = %v", err)
 	}
 	if sent != 2 || len(skipped) != 0 {
 		t.Fatalf("sent=%d skipped=%v", sent, skipped)
 	}
-	if len(rec.albums) != 1 || len(rec.albums[0]) != 2 {
-		t.Fatalf("albums=%v singles=%v", rec.albums, rec.singles)
+	if requests != 2 {
+		t.Fatalf("requests=%d want 2", requests)
 	}
-	for _, item := range rec.albums[0] {
-		if item.Type != "video" {
-			t.Fatalf("segment type=%q", item.Type)
+	captionsMu.Lock()
+	defer captionsMu.Unlock()
+	if len(captions) != 2 {
+		t.Fatalf("captions=%v", captions)
+	}
+	for i, caption := range captions {
+		want := fmt.Sprintf("分段 %d/2", i+1)
+		if !strings.Contains(caption, want) || !strings.Contains(caption, "大视频") {
+			t.Fatalf("segment %d caption=%q want %q", i, caption, want)
 		}
 	}
 }

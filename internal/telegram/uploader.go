@@ -14,8 +14,7 @@ import (
 const (
 	// albumSize 是 sendMediaGroup 单组上限。
 	albumSize = 10
-	// albumPayloadBytes 限制普通媒体单组总大小，并为 multipart 封装
-	// 预留 1MiB；同一次切分的视频片段为保证单个相册消息不受此预算拆分。
+	// albumPayloadBytes 限制单组媒体文件总大小，并为 multipart 封装预留 1MiB。
 	albumPayloadBytes = maxUploadBytes - 1<<20
 )
 
@@ -62,7 +61,6 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 	var media []FileInfo
 	var documents []string
 	var generated []string
-	splitSeq := 0
 	defer func() {
 		if u.KeepGenerated {
 			return
@@ -115,14 +113,15 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 					continue
 				}
 				generated = append(generated, segments...)
-				splitSeq++
-				for _, segment := range segments {
+				total := len(segments)
+				for i, segment := range segments {
 					segmentInfo, statErr := os.Stat(segment)
 					if statErr != nil {
 						return sent, skipped, fmt.Errorf("telegram: stat %s: %w", segment, statErr)
 					}
 					media = append(media, FileInfo{
-						Path: segment, Size: segmentInfo.Size(), Kind: Video, splitID: splitSeq,
+						Path: segment, Size: segmentInfo.Size(), Kind: Video,
+						SegmentIndex: i + 1, SegmentTotal: total,
 					})
 				}
 				continue
@@ -141,13 +140,7 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 		for len(group) > 0 {
 			n := 1
 			payloadBytes := group[0].Size
-			for n < len(group) {
-				// 同一切分产生的视频片段必须留在同一相册消息；不能因
-				// 45MiB 片段相加超过单请求预算而被拆成两条消息。
-				sameSplit := group[n].splitID != 0 && group[n].splitID == group[n-1].splitID
-				if !sameSplit && payloadBytes+group[n].Size > albumPayloadBytes {
-					break
-				}
+			for n < len(group) && payloadBytes+group[n].Size <= albumPayloadBytes {
 				payloadBytes += group[n].Size
 				n++
 			}
@@ -185,14 +178,29 @@ func captionPosition(groupSize, requested int) int {
 	return requested - 1
 }
 
+// captionForFile 合并基础 caption 与切分片段标注，并按 Telegram 上限截断。
+func captionForFile(file FileInfo, base string) string {
+	caption := base
+	if file.SegmentTotal > 1 && file.SegmentIndex > 0 {
+		label := fmt.Sprintf("分段 %d/%d", file.SegmentIndex, file.SegmentTotal)
+		if caption == "" {
+			caption = label
+		} else {
+			caption += "\n" + label
+		}
+	}
+	return truncateCaption(caption)
+}
+
 // sendGroup 发送一个相册分组。
 //
 // 单项由 sendSingle 直接发送。多项走 sendMediaGroup；相册对图片格式的
 // 处理比单张更严格，整组失败且原因是图片处理时，逐项重发，避免一张坏图
-// 中断整批。逐项发送时仍由 captionIndex 选择携带 caption 的一项。
+// 中断整批。逐项发送时仍由 captionIndex 选择携带基础 caption 的一项，
+// 切分片段额外标注 分段 i/n。
 func (u *Uploader) sendGroup(ctx context.Context, chatID string, group []FileInfo, caption string, captionIndex int) (int, error) {
 	if len(group) == 1 {
-		if err := u.sendSingle(ctx, chatID, group[0], caption); err != nil {
+		if err := u.sendSingle(ctx, chatID, group[0], captionForFile(group[0], caption)); err != nil {
 			return 0, err
 		}
 		return 1, nil
@@ -200,11 +208,15 @@ func (u *Uploader) sendGroup(ctx context.Context, chatID string, group []FileInf
 
 	items := make([]tgapi.Media, 0, len(group))
 	for i, file := range group {
-		item := tgapi.Media{Kind: kindName(file.Kind), Path: file.Path}
-		if i == captionIndex && caption != "" {
-			item.Caption = caption
+		base := ""
+		if i == captionIndex {
+			base = caption
 		}
-		items = append(items, item)
+		items = append(items, tgapi.Media{
+			Kind:    kindName(file.Kind),
+			Path:    file.Path,
+			Caption: captionForFile(file, base),
+		})
 	}
 	if _, err := u.API.SendMediaGroup(ctx, chatID, items); err != nil {
 		if !isImageProcessingError(err) {
@@ -212,11 +224,11 @@ func (u *Uploader) sendGroup(ctx context.Context, chatID string, group []FileInf
 		}
 		sent := 0
 		for i, file := range group {
-			itemCaption := ""
+			base := ""
 			if i == captionIndex {
-				itemCaption = caption
+				base = caption
 			}
-			if err := u.sendSingle(ctx, chatID, file, itemCaption); err != nil {
+			if err := u.sendSingle(ctx, chatID, file, captionForFile(file, base)); err != nil {
 				return sent, err
 			}
 			sent++
