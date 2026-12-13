@@ -1145,3 +1145,62 @@ func TestReuploadWithoutFailure(t *testing.T) {
 		t.Fatalf("replies=%q", got)
 	}
 }
+
+func TestReuploadWithLink(t *testing.T) {
+	rec := &fakeTelegram{}
+	sendPhotoCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasSuffix(req.URL.Path, "/sendPhoto") {
+			sendPhotoCalls++
+			if sendPhotoCalls <= 2 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"ok":false,"description":"Bad Request: invalid media"}`))
+				return
+			}
+		}
+		rec.handler(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	api := &tgapi.Client{Token: "test", BaseURL: srv.URL, HTTP: srv.Client()}
+	dispatchCalls := 0
+	bot := &Bot{
+		API:    api,
+		Config: config.Telegram{AllowedUsers: []int64{1}},
+		Dispatch: func(context.Context, string, bool) result.Result {
+			dispatchCalls++
+			return result.Result{
+				Status: result.Downloaded,
+				Posts:  []result.Post{{Files: []string{writeTempJPEG(t)}}},
+			}
+		},
+		Uploader: &Uploader{API: api},
+	}
+
+	for _, link := range []string{"https://example.com/a", "https://example.com/b"} {
+		if err := bot.HandleMessage(context.Background(), message("10", "private", 1, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := bot.HandleMessage(context.Background(), message("10", "private", 1, "/reupload https://example.com/a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := bot.HandleMessage(context.Background(), message("10", "private", 1, "/reupload https://example.com/b")); err != nil {
+		t.Fatal(err)
+	}
+	if dispatchCalls != 2 {
+		t.Fatalf("dispatch calls=%d, reupload must not download", dispatchCalls)
+	}
+	if sendPhotoCalls != 4 {
+		t.Fatalf("sendPhoto calls=%d want 4", sendPhotoCalls)
+	}
+	if replies := strings.Join(rec.replies(), "\n"); !strings.Contains(replies, "重新上传完成：1 项已回传") {
+		t.Fatalf("replies=%q", replies)
+	}
+	if err := bot.HandleMessage(context.Background(), message("10", "private", 1, "/reupload")); err != nil {
+		t.Fatal(err)
+	}
+	if replies := strings.Join(rec.replies(), "\n"); !strings.Contains(replies, noFailedUploadText) {
+		t.Fatalf("replies=%q", replies)
+	}
+}

@@ -35,7 +35,7 @@ const (
 	requestTimeout = 60 * time.Second
 
 	// helpText 是 /start 与 /help 的回复。
-	helpText = "发链接即可：小红书 / 抖音图文或视频 / bilibili / youtube / instagram / x / 任意网页。产物会以相册或视频回传，caption 带 #作者 标签方便搜索。\n/caption N <链接> 指定每组 caption 位置。\n/force [N] <链接> 强制重下并回传，可选指定 caption 位置。\n/reupload 重新上传本聊天最近一次失败的产物（不重新下载）"
+	helpText = "发链接即可：小红书 / 抖音图文或视频 / bilibili / youtube / instagram / x / 任意网页。产物会以相册或视频回传，caption 带 #作者 标签方便搜索。\n/caption N <链接> 指定每组 caption 位置。\n/force [N] <链接> 强制重下并回传，可选指定 caption 位置。\n/reupload [链接] 重新上传失败产物；带链接只重传该链接，不带链接重传本聊天全部失败记录"
 	// noURLText 是消息中没有链接时的回复。
 	noURLText = "没识别到链接，直接发链接（可带分享文案）即可。"
 	// captionUsageText 是非法 /caption 命令的用法提示。
@@ -44,8 +44,8 @@ const (
 	skippedText = "没有新产物——该内容此前已下载过"
 	// noNewFilesText 是下载状态成功但没有产物时的回复。
 	noNewFilesText = "没有新产物——可能此前已下载过，或产物被过滤。"
-	// reuploadUsageText 是 /reupload 带参数时的用法提示。
-	reuploadUsageText = "用法：/reupload"
+	// reuploadUsageText 是 /reupload 参数非法时的用法提示。
+	reuploadUsageText = "用法：/reupload [链接]"
 	// noFailedUploadText 是没有可重试产物时的回复。
 	noFailedUploadText = "没有可重新上传的失败记录。"
 )
@@ -55,8 +55,9 @@ const (
 // Config 提供 token、白名单与过程消息 TTL；Dispatch 与 Uploader 分别
 // 负责下载和上传，测试可替换为替身。AfterFunc 默认 time.AfterFunc，
 // 测试可注入以观察删除调度。
-// failedUpload 保存一次上传失败的产物，供 /reupload 直接重试。
+// failedUpload 保存某链接一次上传失败的产物，供 /reupload 直接重试。
 type failedUpload struct {
+	link         string
 	posts        []result.Post
 	captionIndex int
 }
@@ -70,7 +71,7 @@ type Bot struct {
 	AfterFunc func(time.Duration, func()) *time.Timer
 
 	failedMu      sync.Mutex
-	failedUploads map[string]failedUpload
+	failedUploads map[string][]failedUpload
 }
 
 // postKey 为失败产物生成去重键：优先站点作品 ID，缺失时用文件列表。
@@ -81,17 +82,29 @@ func postKey(post result.Post) string {
 	return strings.Join(post.Files, "\x00")
 }
 
-// rememberFailedUploads 追加保存某聊天上传失败的产物；同作品覆盖旧记录。
-func (b *Bot) rememberFailedUploads(chatID string, posts []result.Post, captionIndex int) {
+// rememberFailedUploads 保存某链接上传失败的产物；同链接同作品覆盖旧记录。
+func (b *Bot) rememberFailedUploads(chatID, link string, posts []result.Post, captionIndex int) {
 	if len(posts) == 0 {
 		return
 	}
 	b.failedMu.Lock()
 	defer b.failedMu.Unlock()
 	if b.failedUploads == nil {
-		b.failedUploads = make(map[string]failedUpload)
+		b.failedUploads = make(map[string][]failedUpload)
 	}
-	entry := b.failedUploads[chatID]
+	entries := b.failedUploads[chatID]
+	index := -1
+	for i := range entries {
+		if entries[i].link == link {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		entries = append(entries, failedUpload{link: link})
+		index = len(entries) - 1
+	}
+	entry := &entries[index]
 	for _, post := range posts {
 		key := postKey(post)
 		replaced := false
@@ -107,72 +120,121 @@ func (b *Bot) rememberFailedUploads(chatID string, posts []result.Post, captionI
 		}
 	}
 	entry.captionIndex = captionIndex
-	b.failedUploads[chatID] = entry
+	b.failedUploads[chatID] = entries
 }
 
-// failedUploadFor 返回某聊天待重试的产物副本。
-func (b *Bot) failedUploadFor(chatID string) (failedUpload, bool) {
+// failedUploadsFor 返回某聊天全部待重试记录副本。
+func (b *Bot) failedUploadsFor(chatID string) []failedUpload {
 	b.failedMu.Lock()
 	defer b.failedMu.Unlock()
-	entry, ok := b.failedUploads[chatID]
-	if !ok || len(entry.posts) == 0 {
-		return failedUpload{}, false
+	entries := b.failedUploads[chatID]
+	out := make([]failedUpload, 0, len(entries))
+	for _, entry := range entries {
+		entry.posts = append([]result.Post(nil), entry.posts...)
+		out = append(out, entry)
 	}
-	entry.posts = append([]result.Post(nil), entry.posts...)
-	return entry, true
+	return out
 }
 
-// replaceFailedUploads 用重试后仍失败的产物替换记录；空列表清除记录。
-func (b *Bot) replaceFailedUploads(chatID string, posts []result.Post, captionIndex int) {
+// replaceFailedUploads 用重试后仍失败的记录替换该聊天的全部记录。
+func (b *Bot) replaceFailedUploads(chatID string, entries []failedUpload) {
 	b.failedMu.Lock()
 	defer b.failedMu.Unlock()
-	if len(posts) == 0 {
+	if len(entries) == 0 {
 		delete(b.failedUploads, chatID)
 		return
 	}
 	if b.failedUploads == nil {
-		b.failedUploads = make(map[string]failedUpload)
+		b.failedUploads = make(map[string][]failedUpload)
 	}
-	b.failedUploads[chatID] = failedUpload{
-		posts:        append([]result.Post(nil), posts...),
-		captionIndex: captionIndex,
+	copied := make([]failedUpload, 0, len(entries))
+	for _, entry := range entries {
+		entry.posts = append([]result.Post(nil), entry.posts...)
+		copied = append(copied, entry)
 	}
+	b.failedUploads[chatID] = copied
 }
 
-// handleReupload 重新上传本聊天最近一次失败的产物，不触发下载。
-func (b *Bot) handleReupload(ctx context.Context, chatID string) error {
-	entry, ok := b.failedUploadFor(chatID)
-	if !ok {
+// handleReupload 重新上传失败产物；links 为空时重试本聊天全部失败记录。
+func (b *Bot) handleReupload(ctx context.Context, chatID string, links []string) error {
+	entries := b.failedUploadsFor(chatID)
+	if len(entries) == 0 {
 		return b.reply(ctx, chatID, noFailedUploadText)
 	}
 	if b.Uploader == nil {
 		return b.reply(ctx, chatID, "上传器未配置")
 	}
-	sent := 0
-	var remaining []result.Post
-	var skippedPaths []string
-	for _, post := range entry.posts {
-		n, skipped, err := b.Uploader.SendWithOptions(ctx, chatID, post, SendOptions{CaptionIndex: entry.captionIndex})
-		sent += n
-		skippedPaths = append(skippedPaths, skipped...)
-		if err != nil {
-			remaining = append(remaining, post)
-			if replyErr := b.reply(ctx, chatID, "重新上传失败："+err.Error()); replyErr != nil {
-				return replyErr
+
+	selected := make(map[int]bool)
+	if len(links) == 0 {
+		for i := range entries {
+			selected[i] = true
+		}
+	} else {
+		for _, link := range links {
+			found := false
+			for i := range entries {
+				if entries[i].link == link {
+					selected[i] = true
+					found = true
+					break
+				}
 			}
-			continue
+			if !found {
+				if err := b.reply(ctx, chatID, "没有找到该链接的失败记录："+link); err != nil {
+					return err
+				}
+			}
+		}
+		if len(selected) == 0 {
+			return nil
 		}
 	}
-	b.replaceFailedUploads(chatID, remaining, entry.captionIndex)
-	if len(remaining) == 0 {
+
+	sent := 0
+	remainingSelected := 0
+	var remaining []failedUpload
+	var skippedPaths []string
+	for i, entry := range entries {
+		if !selected[i] {
+			remaining = append(remaining, entry)
+			continue
+		}
+		var failedPosts []result.Post
+		for _, post := range entry.posts {
+			n, skipped, err := b.Uploader.SendWithOptions(ctx, chatID, post, SendOptions{CaptionIndex: entry.captionIndex})
+			sent += n
+			skippedPaths = append(skippedPaths, skipped...)
+			if err != nil {
+				failedPosts = append(failedPosts, post)
+				if replyErr := b.reply(ctx, chatID, "重新上传失败："+err.Error()); replyErr != nil {
+					return replyErr
+				}
+			}
+		}
+		if len(failedPosts) > 0 {
+			remainingSelected++
+			remaining = append(remaining, failedUpload{
+				link:         entry.link,
+				posts:        failedPosts,
+				captionIndex: entry.captionIndex,
+			})
+		}
+	}
+	b.replaceFailedUploads(chatID, remaining)
+	if remainingSelected == 0 {
 		msg := fmt.Sprintf("重新上传完成：%d 项已回传", sent)
 		if len(skippedPaths) > 0 {
 			msg += fmt.Sprintf("，%d 项超限跳过", len(skippedPaths))
 		}
 		return b.reply(ctx, chatID, msg)
 	}
+	if sent > 0 {
+		return b.reply(ctx, chatID, fmt.Sprintf(
+			"重新上传部分成功：%d 项已回传，%d 个链接仍失败，可再次 /reupload", sent, remainingSelected))
+	}
 	return b.reply(ctx, chatID, fmt.Sprintf(
-		"重新上传部分成功：%d 项已回传，%d 项仍失败，可再次 /reupload", sent, len(remaining)))
+		"重新上传失败：%d 个链接仍失败，可再次 /reupload", remainingSelected))
 }
 
 // Run 启动长轮询循环，直到 ctx 被取消。
@@ -317,10 +379,11 @@ func (b *Bot) HandleMessage(ctx context.Context, msg tgapi.Message) error {
 		return nil
 	}
 	if fields := strings.Fields(text); len(fields) > 0 && fields[0] == "/reupload" {
-		if len(fields) > 1 {
+		links := urlutil.ExtractURLs(strings.Join(fields[1:], " "))
+		if len(fields) > 1 && len(links) == 0 {
 			return b.reply(ctx, chatID, reuploadUsageText)
 		}
-		return b.handleReupload(ctx, chatID)
+		return b.handleReupload(ctx, chatID, links)
 	}
 
 	// 仅识别独立的首字段命令；/forceable 和 /captionable 仍按普通链接消息处理。
@@ -386,15 +449,13 @@ func (b *Bot) HandleMessage(ctx context.Context, msg tgapi.Message) error {
 
 		sent, failed := 0, 0
 		var skippedPaths []string
-		var failedPosts []result.Post
 		uploadStarted := time.Now()
 		for _, post := range res.Posts {
 			n, skippedFiles, err := b.Uploader.SendWithOptions(reqCtx, chatID, post, SendOptions{CaptionIndex: captionIndex})
 			sent += n
 			skippedPaths = append(skippedPaths, skippedFiles...)
 			if err != nil {
-				failedPosts = append(failedPosts, post)
-				b.rememberFailedUploads(chatID, failedPosts, captionIndex)
+				b.rememberFailedUploads(chatID, link, []result.Post{post}, captionIndex)
 				// skipped 是超限等明确未发送项，不应计入失败；其余才是
 				// 本次未回传（出错或未尝试）的文件数。切分后 n 是输出片段数，
 				// 可能大于源文件数，此时至少记 1 个失败，避免误报“完成”。
