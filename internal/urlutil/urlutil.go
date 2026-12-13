@@ -18,6 +18,7 @@ var urlPattern = regexp.MustCompile(`https?://[^\s\p{Z}\x{0085}\v]+`)
 // shortLinkHosts 是各站点用于跳转的短链域名（精确匹配，忽略大小写）。
 var shortLinkHosts = map[string]struct{}{
 	"b23.tv":       {},
+	"bili2233.cn":  {},
 	"v.douyin.com": {},
 	"youtu.be":     {},
 	"t.co":         {},

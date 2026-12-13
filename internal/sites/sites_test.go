@@ -13,6 +13,7 @@ func TestDetect(t *testing.T) {
 		"https://xhslink.cn/a":                         "xiaohongshu",
 		"https://www.rednote.com/explore/1":            "xiaohongshu",
 		"https://b23.tv/x":                             "bilibili",
+		"https://bili2233.cn/BV1GJ411x7h7":             "bilibili",
 		"https://v.douyin.com/x":                       "douyin",
 		"https://www.iesdouyin.com/share/user/MS4wLjA": "douyin",
 		"https://youtu.be/x":                           "youtube",

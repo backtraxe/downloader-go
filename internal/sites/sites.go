@@ -24,7 +24,7 @@ var siteHosts = []struct {
 	hosts []string
 }{
 	{"xiaohongshu", []string{"xiaohongshu.com", "xhslink.com", "xhslink.cn", "rednote.com"}},
-	{"bilibili", []string{"bilibili.com", "b23.tv"}},
+	{"bilibili", []string{"bilibili.com", "b23.tv", "bili2233.cn"}},
 	{"douyin", []string{"douyin.com", "v.douyin.com", "iesdouyin.com"}},
 	{"youtube", []string{"youtube.com", "youtu.be"}},
 	{"instagram", []string{"instagram.com", "instagr.am"}},

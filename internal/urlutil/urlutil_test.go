@@ -103,7 +103,7 @@ func TestNormalizeURLRelative(t *testing.T) {
 }
 
 func TestIsShortLink(t *testing.T) {
-	for _, raw := range []string{"https://b23.tv/x", "https://v.douyin.com/x", "https://xhslink.com/a"} {
+	for _, raw := range []string{"https://b23.tv/x", "https://bili2233.cn/BV1GJ411x7h7", "https://v.douyin.com/x", "https://xhslink.com/a"} {
 		if !IsShortLink(raw) {
 			t.Fatalf("%s", raw)
 		}

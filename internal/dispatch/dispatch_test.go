@@ -290,6 +290,7 @@ func TestDispatchYTDLPRouteExpandsShortLinks(t *testing.T) {
 		target string
 	}{
 		{"bilibili", "http://b23.tv/short", "http://www.bilibili.com/video/BV1"},
+		{"bilibili bili2233", "http://bili2233.cn/short", "http://www.bilibili.com/video/BV1"},
 		{"youtube", "http://youtu.be/short", "http://www.youtube.com/watch?v=1"},
 		{"twitter", "http://t.co/short", "http://x.com/user/status/1"},
 		{"instagram", "http://instagr.am/short", "http://www.instagram.com/p/1"},

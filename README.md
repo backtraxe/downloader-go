@@ -84,6 +84,7 @@ dl-go history forget-author <site> <author-id>
 ```
 
 向 bot 直接发送链接或带链接的分享文案即可下载；一条消息内的多个链接依次处理。
+B 站短链支持 `b23.tv` 与 `bili2233.cn`，会先展开再交由 yt-dlp 处理。
 发送 `/force <链接>` 可强制重新下载已存在的历史内容并回传，`/force` 后也可换行
 写链接；`/forceable` 等普通文本不会触发强制下载。
 酷安页面把 `.jpg.m.jpg` 压缩图归一化成原始 `.jpg`；实况图还会经酷安 App API
