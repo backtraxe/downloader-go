@@ -19,5 +19,6 @@ func TestReport(t *testing.T) {
 
 func TestReportWithoutReporter(t *testing.T) {
 	Report(context.Background(), "忽略")
-	Report(nil, "忽略")
+	var nilCtx context.Context
+	Report(nilCtx, "忽略")
 }
