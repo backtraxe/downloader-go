@@ -50,12 +50,13 @@ type Pair struct {
 
 // Aweme 是从页面或 detail API 提取出的作品信息。
 type Aweme struct {
-	ID       string
-	Desc     string
-	AuthorID string
-	Author   string
-	Images   []Image
-	VideoURL string
+	ID           string
+	Desc         string
+	AuthorID     string
+	Author       string
+	AuthorHandle string
+	Images       []Image
+	VideoURL     string
 	// LivePairs 与 Images 中的条目按 ImageURL 对应，实况视频沿用图片序号。
 	LivePairs []Pair
 }
@@ -265,10 +266,11 @@ func awemeFromDetail(detail map[string]any) *Aweme {
 		return &Aweme{}
 	}
 	aweme := &Aweme{
-		ID:       firstString(detail, "aweme_id", "awemeId"),
-		Desc:     firstString(detail, "desc"),
-		AuthorID: extractAuthorID(detail),
-		Author:   extractAuthor(detail),
+		ID:           firstString(detail, "aweme_id", "awemeId"),
+		Desc:         firstString(detail, "desc"),
+		AuthorID:     extractAuthorID(detail),
+		Author:       extractAuthor(detail),
+		AuthorHandle: extractAuthorHandle(detail),
 	}
 	images, _ := detail["images"].([]any)
 	for _, raw := range images {
@@ -295,21 +297,58 @@ func awemeFromDetail(detail map[string]any) *Aweme {
 // extractAuthor 取作者昵称：authorInfo（新版）或 author（旧版），
 // nickname / uniqueId / unique_id 依次兜底。
 func extractAuthor(detail map[string]any) string {
-	author, _ := detail["authorInfo"].(map[string]any)
-	if author == nil {
-		author, _ = detail["author"].(map[string]any)
-	}
-	return firstString(author, "nickname", "uniqueId", "unique_id")
+	return firstAuthorField(detail, "nickname", "uniqueId", "unique_id")
 }
 
 // extractAuthorID 取作者稳定 ID：authorInfo（新版）或 author（旧版）。
 // 优先 uid/id，其次 sec_uid/secUid；字段缺失时返回空串，由调用方回退。
 func extractAuthorID(detail map[string]any) string {
-	author, _ := detail["authorInfo"].(map[string]any)
-	if author == nil {
-		author, _ = detail["author"].(map[string]any)
+	return firstAuthorField(detail, "uid", "id", "sec_uid", "secUid", "user_id", "userId")
+}
+
+// extractAuthorHandle 取展示用抖音号：uniqueId/unique_id，其次
+// shortId/short_id；值为 0 表示未设置，不当作抖音号。
+func extractAuthorHandle(detail map[string]any) string {
+	for _, author := range authorObjects(detail) {
+		if handle := authorHandleFrom(author); handle != "" {
+			return handle
+		}
 	}
-	return firstString(author, "uid", "id", "sec_uid", "secUid", "user_id", "userId")
+	return ""
+}
+
+func authorHandleFrom(author map[string]any) string {
+	if author == nil {
+		return ""
+	}
+	for _, keys := range [][]string{{"uniqueId", "unique_id"}, {"shortId", "short_id"}} {
+		for _, key := range keys {
+			if handle := valueString(author[key]); handle != "" && handle != "0" {
+				return handle
+			}
+		}
+	}
+	return ""
+}
+
+func firstAuthorField(detail map[string]any, keys ...string) string {
+	for _, author := range authorObjects(detail) {
+		if value := firstString(author, keys...); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// authorObjects 按优先级返回 authorInfo 与 author 两个作者对象。
+func authorObjects(detail map[string]any) []map[string]any {
+	authors := make([]map[string]any, 0, 2)
+	for _, key := range []string{"authorInfo", "author"} {
+		if author, ok := detail[key].(map[string]any); ok && author != nil {
+			authors = append(authors, author)
+		}
+	}
+	return authors
 }
 
 // URL（宁可带水印也不漏图）。

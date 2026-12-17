@@ -7,7 +7,7 @@ import (
 )
 
 func TestCaptionAndTag(t *testing.T) {
-	if got := BuildCaption("douyin", "作者 甲", "标题"); got != "#作者_甲 #douyin\n标题" {
+	if got := BuildCaption("douyin", "作者 甲", "", "标题"); got != "#作者_甲 #douyin\n标题" {
 		t.Fatalf("%q", got)
 	}
 	if got := MakeTag("a b/c"); got != "#a_b_c" {
@@ -65,7 +65,7 @@ func TestBuildCaptionPreservesEmojiAuthor(t *testing.T) {
 		{"小明", "#小明 #xiaohongshu\n标题"},
 	}
 	for _, tc := range cases {
-		if got := BuildCaption("xiaohongshu", tc.author, "标题"); got != tc.want {
+		if got := BuildCaption("xiaohongshu", tc.author, "", "标题"); got != tc.want {
 			t.Errorf("author=%q caption=%q want %q", tc.author, got, tc.want)
 		}
 	}
@@ -86,9 +86,28 @@ func TestMakeTagPrefixesNumericAuthors(t *testing.T) {
 	}
 }
 
+func TestBuildCaptionIncludesAuthorHandle(t *testing.T) {
+	cases := []struct {
+		site, author, handle, title, want string
+	}{
+		{"xiaohongshu", "作者", "9501abc", "标题", "#作者 #9501abc #xiaohongshu\n标题"},
+		{"douyin", "作者", "photo_x", "标题", "#作者 #photo_x #douyin\n标题"},
+		// 纯数字平台号使用 id_ 前缀，与作者的 author_ 前缀区分；重复标签去重。
+		{"douyin", "作者", "123456", "标题", "#作者 #id_123456 #douyin\n标题"},
+		{"douyin", "170", "123456", "标题", "#author_170 #id_123456 #douyin\n作者：170\n标题"},
+		{"douyin", "作者", "作者", "标题", "#作者 #douyin\n标题"},
+		{"douyin", "", "", "标题", "#douyin\n标题"},
+	}
+	for _, tc := range cases {
+		if got := BuildCaption(tc.site, tc.author, tc.handle, tc.title); got != tc.want {
+			t.Errorf("BuildCaption(%q,%q,%q,%q)=%q want %q", tc.site, tc.author, tc.handle, tc.title, got, tc.want)
+		}
+	}
+}
+
 func TestBuildCaptionShowsNumericAuthor(t *testing.T) {
 	want := "#author_170 #xiaohongshu\n作者：170\n标题"
-	if got := BuildCaption("xiaohongshu", "170", "标题"); got != want {
+	if got := BuildCaption("xiaohongshu", "170", "", "标题"); got != want {
 		t.Fatalf("caption=%q want %q", got, want)
 	}
 }
@@ -104,7 +123,7 @@ func TestBuildCaptionOmitsEmptyTags(t *testing.T) {
 		{"", "", "", ""},
 	}
 	for _, tc := range cases {
-		if got := BuildCaption(tc.site, tc.author, tc.title); got != tc.want {
+		if got := BuildCaption(tc.site, tc.author, "", tc.title); got != tc.want {
 			t.Errorf("BuildCaption(%q,%q,%q)=%q want %q", tc.site, tc.author, tc.title, got, tc.want)
 		}
 	}
@@ -114,7 +133,7 @@ func TestBuildCaptionOmitsEmptyTags(t *testing.T) {
 // 截断，且不会把多字节 UTF-8 字符切成半个。
 func TestBuildCaptionTruncatesOnRuneBoundary(t *testing.T) {
 	title := strings.Repeat("界", maxCaptionRunes+100)
-	got := BuildCaption("douyin", "作者", title)
+	got := BuildCaption("douyin", "作者", "", title)
 	if n := utf8.RuneCountInString(got); n != maxCaptionRunes {
 		t.Fatalf("rune count=%d want %d", n, maxCaptionRunes)
 	}
@@ -125,7 +144,7 @@ func TestBuildCaptionTruncatesOnRuneBoundary(t *testing.T) {
 		t.Fatalf("caption prefix lost: %q", string([]rune(got)[:12]))
 	}
 
-	if got := BuildCaption("", "", "标题"); got != "标题" {
+	if got := BuildCaption("", "", "", "标题"); got != "标题" {
 		t.Fatalf("short caption changed: %q", got)
 	}
 }

@@ -207,6 +207,12 @@ func riskVerifyURL(status int, header http.Header) string {
 // 链接必须带 xsec_token：裸 /explore/<id> 会被风控落地到 404，报“笔记已
 // 删除”会误导用户。失效短链（重定向到首页且无笔记数据）单独提示。
 func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force bool) result.Result {
+	return d.download(ctx, rawURL, cookie, force, "", true)
+}
+
+// download 是 Download 的实现；defaultHandle 来自主页批量流程已知的小红书号，
+// allowProfileFetch 控制笔记缺少 redId 时是否补请求作者主页。
+func (d *Downloader) download(ctx context.Context, rawURL, cookie string, force bool, defaultHandle string, allowProfileFetch bool) result.Result {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -305,6 +311,24 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 		}
 	}
 
+	if note.AuthorHandle == "" {
+		note.AuthorHandle = defaultHandle
+	}
+	if note.AuthorHandle == "" && allowProfileFetch && note.AuthorID != "" {
+		token := note.AuthorToken
+		if u, err := url.Parse(finalURL); err == nil {
+			if queryToken := u.Query().Get("xsec_token"); queryToken != "" {
+				token = queryToken
+			}
+		}
+		profileURL := xhsProfilePageURL(xhsUserNoteBase, note.AuthorID, token)
+		note.AuthorHandle = d.fetchProfileRedID(ctx, profileURL, cookie)
+	}
+	if note.AuthorHandle == "" {
+		// 页面与主页都取不到小红书号时，回退内部作者 ID，保留稳定标签。
+		note.AuthorHandle = note.AuthorID
+	}
+
 	// 视频笔记但没取到直链时给出可定位的告警：streams 为空表示页面结构
 	// 变更；非空表示现有编码/字段都没命中，需按这些键补充解析。
 	if note.hasVideo && note.VideoURL == "" {
@@ -312,7 +336,11 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 			"note", note.ID, "streams", note.videoStreamKeys)
 	}
 
-	baseTitle := resolveBasename(note)
+	baseTitle, fromBody := resolveBasenameSource(note)
+	captionText := baseTitle
+	if fromBody {
+		captionText = strings.ReplaceAll(captionText, "#", "$")
+	}
 	safeTitle := baseTitle
 	if note.ID != "" {
 		safeTitle = baseTitle + "_" + note.ID
@@ -330,13 +358,15 @@ func (d *Downloader) Download(ctx context.Context, rawURL, cookie string, force 
 	res := result.FromCounts(counts)
 	d.recordHistory(workKey, note, res, records)
 	res.Posts = []result.Post{{
-		Site:     xhsSite,
-		WorkID:   note.ID,
-		AuthorID: note.AuthorID,
-		Author:   note.Author,
-		Title:    baseTitle,
-		Status:   res.Status,
-		Files:    files,
+		Site:         xhsSite,
+		WorkID:       note.ID,
+		AuthorID:     note.AuthorID,
+		Author:       note.Author,
+		AuthorHandle: note.AuthorHandle,
+		Title:        baseTitle,
+		CaptionText:  captionText,
+		Status:       res.Status,
+		Files:        files,
 	}}
 	return res
 }
@@ -724,9 +754,15 @@ func mediaHeaders(referer string) http.Header {
 
 // resolveBasename 解析目录基名：title → desc（前 30 字）→ tagList → "xhs"。
 func resolveBasename(note *Note) string {
+	base, _ := resolveBasenameSource(note)
+	return base
+}
+
+// resolveBasenameSource 同时报告基名是否来自正文/标签（而非标题）。
+func resolveBasenameSource(note *Note) (string, bool) {
 	if title := strings.TrimSpace(note.Title); title != "" {
 		if cleaned := fsutil.SanitizeFilename(title, "", 0); cleaned != "" {
-			return cleaned
+			return cleaned, false
 		}
 	}
 
@@ -736,7 +772,7 @@ func resolveBasename(note *Note) string {
 			desc = string(runes[:30])
 		}
 		if cleaned := fsutil.SanitizeFilename(desc, "", 0); cleaned != "" {
-			return cleaned
+			return cleaned, true
 		}
 	}
 
@@ -746,10 +782,10 @@ func resolveBasename(note *Note) string {
 			parts[index] = "#" + tag
 		}
 		if cleaned := fsutil.SanitizeFilename(strings.Join(parts, "_"), "", 0); cleaned != "" {
-			return cleaned
+			return cleaned, true
 		}
 	}
-	return "xhs"
+	return "xhs", false
 }
 
 // riskPageReason 返回需要冷却的验证类风控原因；登录墙不计入，避免普通

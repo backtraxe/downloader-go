@@ -193,13 +193,15 @@ func (d *Downloader) downloadAwemeNote(ctx context.Context, aweme *Aweme, awemeI
 	res := result.FromCounts(counts)
 	d.recordHistory(workKey, aweme, awemeID, res, records)
 	res.Posts = []result.Post{{
-		Site:     douyinSite,
-		WorkID:   awemeID,
-		AuthorID: aweme.AuthorID,
-		Author:   aweme.Author,
-		Title:    baseTitle,
-		Status:   res.Status,
-		Files:    files,
+		Site:         douyinSite,
+		WorkID:       awemeID,
+		AuthorID:     aweme.AuthorID,
+		Author:       aweme.Author,
+		AuthorHandle: postAuthorHandle(aweme),
+		Title:        baseTitle,
+		CaptionText:  strings.ReplaceAll(baseTitle, "#", "$"),
+		Status:       res.Status,
+		Files:        files,
 	}}
 	return res
 }
@@ -307,19 +309,33 @@ func (d *Downloader) downloadVideoAweme(ctx context.Context, aweme *Aweme, aweme
 
 // postResult 构造带单个 Post 的失败/成功结果。
 func postResult(status result.Status, aweme *Aweme, message string, files []string) result.Result {
+	baseTitle := resolveBasename(aweme.Desc)
 	post := result.Post{
-		Site:     douyinSite,
-		WorkID:   aweme.ID,
-		AuthorID: aweme.AuthorID,
-		Author:   aweme.Author,
-		Title:    resolveBasename(aweme.Desc),
-		Status:   status,
-		Files:    files,
+		Site:         douyinSite,
+		WorkID:       aweme.ID,
+		AuthorID:     aweme.AuthorID,
+		Author:       aweme.Author,
+		AuthorHandle: postAuthorHandle(aweme),
+		Title:        baseTitle,
+		CaptionText:  strings.ReplaceAll(baseTitle, "#", "$"),
+		Status:       status,
+		Files:        files,
 	}
 	if status == result.Failed {
 		post.Error = message
 	}
 	return result.Result{Status: status, Message: message, Posts: []result.Post{post}}
+}
+
+// postAuthorHandle 优先使用解析出的抖音号，缺失时回退到作者 ID。
+func postAuthorHandle(aweme *Aweme) string {
+	if aweme == nil {
+		return ""
+	}
+	if aweme.AuthorHandle != "" {
+		return aweme.AuthorHandle
+	}
+	return aweme.AuthorID
 }
 
 // mediaTask 是一个待下载的媒体直链与目标路径。

@@ -243,6 +243,29 @@ func TestSendSinglePhotoUsesSendPhoto(t *testing.T) {
 	}
 }
 
+func TestSendWithOptionsUsesCaptionTextAndAuthorHandle(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "one.jpg")
+	writeTestJPEG(t, src, 10, 10)
+
+	rec := &uploadRecorder{}
+	srv := httptest.NewServer(http.HandlerFunc(rec.handler))
+	defer srv.Close()
+
+	u := &Uploader{API: &tgapi.Client{Token: "test", BaseURL: srv.URL, HTTP: srv.Client()}}
+	sent, skipped, err := u.Send(context.Background(), "123", result.Post{
+		Site: "douyin", Author: "作者", AuthorHandle: "photo_x",
+		Title: "真开心啊！#圣诞节", CaptionText: "真开心啊！$圣诞节",
+		Files: []string{src},
+	})
+	if err != nil || sent != 1 || len(skipped) != 0 {
+		t.Fatalf("sent=%d skipped=%v err=%v", sent, skipped, err)
+	}
+	want := "#作者 #photo_x #douyin\n真开心啊！$圣诞节"
+	if len(rec.singles) != 1 || rec.singles[0] != want {
+		t.Fatalf("singles=%v want %q", rec.singles, want)
+	}
+}
+
 // TestSendAlbumFallsBackToSinglesAndDocument 验证相册因 IMAGE_PROCESS_FAILED
 // 整组失败时逐项重发，并把仍然失败的照片降级为 document。
 func TestSendAlbumFallsBackToSinglesAndDocument(t *testing.T) {

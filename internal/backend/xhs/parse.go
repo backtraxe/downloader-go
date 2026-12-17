@@ -47,13 +47,15 @@ type Pair struct {
 
 // Note 是从 __INITIAL_STATE__ 提取出的笔记信息。
 type Note struct {
-	ID       string
-	Title    string
-	Desc     string
-	AuthorID string
-	Author   string
-	Images   []Image
-	VideoURL string
+	ID           string
+	Title        string
+	Desc         string
+	AuthorID     string
+	Author       string
+	AuthorHandle string
+	AuthorToken  string
+	Images       []Image
+	VideoURL     string
 	// LivePairs 与 Images 按 imageList 下标对应，实况视频沿用图片序号。
 	LivePairs []Pair
 
@@ -305,11 +307,15 @@ func ParseInitialState(html string) (*Note, error) {
 			Title  string `json:"title"`
 			Desc   string `json:"desc"`
 			User   struct {
-				Nickname    string `json:"nickname"`
-				NickName    string `json:"nickName"`
-				UserID      string `json:"userId"`
-				UserIDSnake string `json:"user_id"`
-				ID          string `json:"id"`
+				Nickname       string          `json:"nickname"`
+				NickName       string          `json:"nickName"`
+				UserID         string          `json:"userId"`
+				UserIDSnake    string          `json:"user_id"`
+				RedID          json.RawMessage `json:"redId"`
+				RedIDSnake     json.RawMessage `json:"red_id"`
+				XsecToken      string          `json:"xsecToken"`
+				XsecTokenSnake string          `json:"xsec_token"`
+				ID             string          `json:"id"`
 			} `json:"user"`
 			ImageList []rawImage `json:"imageList"`
 			Video     *rawVideo  `json:"video"`
@@ -328,12 +334,22 @@ func ParseInitialState(html string) (*Note, error) {
 	if authorID == "" {
 		authorID = entry.Note.User.ID
 	}
+	authorHandle := rawText(entry.Note.User.RedID)
+	if authorHandle == "" {
+		authorHandle = rawText(entry.Note.User.RedIDSnake)
+	}
+	authorToken := entry.Note.User.XsecToken
+	if authorToken == "" {
+		authorToken = entry.Note.User.XsecTokenSnake
+	}
 	note := &Note{
-		ID:       key,
-		Title:    entry.Note.Title,
-		Desc:     entry.Note.Desc,
-		AuthorID: authorID,
-		Author:   entry.Note.User.Nickname,
+		ID:           key,
+		Title:        entry.Note.Title,
+		Desc:         entry.Note.Desc,
+		AuthorID:     authorID,
+		Author:       entry.Note.User.Nickname,
+		AuthorHandle: authorHandle,
+		AuthorToken:  authorToken,
 	}
 	if note.ID == "" {
 		note.ID = entry.Note.NoteID
@@ -368,6 +384,71 @@ func ParseInitialState(html string) (*Note, error) {
 		note.videoStreamKeys = streamKeys
 	}
 	return note, nil
+}
+
+// rawText 把 JSON 字符串或数字标量转成字符串，空值返回空串。
+func rawText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(trimmed, &text); err == nil {
+		return strings.TrimSpace(text)
+	}
+	var number json.Number
+	if err := json.Unmarshal(trimmed, &number); err == nil {
+		return number.String()
+	}
+	return ""
+}
+
+// profileRedIDPattern 在初始状态无法整体解码时兜底提取主页小红书号。
+var profileRedIDPattern = regexp.MustCompile(`"redId"\s*:\s*(?:"([^"]+)"|(\d+))`)
+
+// ParseProfileRedID 从用户主页 HTML 的内嵌状态提取小红书号。
+// 优先读取 profile.userInfo.redId，兼容 userPageData.basicInfo.redId。
+func ParseProfileRedID(html string) string {
+	raw, ok := extractInitialState(html)
+	if !ok {
+		if match := initialStatePattern.FindStringSubmatch(html); match != nil {
+			raw = match[1]
+		} else {
+			return ""
+		}
+	}
+	stateJSON := NormalizeUndefined(raw)
+	var top struct {
+		Profile struct {
+			UserInfo struct {
+				RedID      json.RawMessage `json:"redId"`
+				RedIDSnake json.RawMessage `json:"red_id"`
+			} `json:"userInfo"`
+		} `json:"profile"`
+		UserPageData struct {
+			BasicInfo struct {
+				RedID      json.RawMessage `json:"redId"`
+				RedIDSnake json.RawMessage `json:"red_id"`
+			} `json:"basicInfo"`
+		} `json:"userPageData"`
+	}
+	if err := json.Unmarshal([]byte(stateJSON), &top); err == nil {
+		for _, raw := range []json.RawMessage{
+			top.Profile.UserInfo.RedID, top.Profile.UserInfo.RedIDSnake,
+			top.UserPageData.BasicInfo.RedID, top.UserPageData.BasicInfo.RedIDSnake,
+		} {
+			if value := rawText(raw); value != "" {
+				return value
+			}
+		}
+	}
+	if match := profileRedIDPattern.FindStringSubmatch(stateJSON); match != nil {
+		if match[1] != "" {
+			return strings.TrimSpace(match[1])
+		}
+		return match[2]
+	}
+	return ""
 }
 
 // firstDetail 按 JSON 对象顺序取 noteDetailMap 的第一条键值。

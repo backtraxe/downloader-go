@@ -99,18 +99,25 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 	if u, err := url.Parse(rawURL); err == nil {
 		profileToken = u.Query().Get("xsec_token")
 	}
+	authorKey := history.AuthorKey("xiaohongshu", userID)
+	cursor := ""
+	profileHandle := ""
+	if d.History != nil {
+		if rec, ok, err := d.History.GetAuthor(authorKey); err == nil && ok {
+			if rec.HasMore {
+				cursor = rec.Cursor
+			}
+			profileHandle = rec.AuthorHandle
+		}
+	}
+	if profileHandle == "" {
+		profileHandle = d.fetchUserProfileRedID(ctx, userID, profileToken, cookie)
+	}
 	progress.Report(ctx, "开始批量下载小红书用户作品："+rawURL)
 
 	var posts []result.Post
 	var counts result.Counts
 	processed := 0
-	authorKey := history.AuthorKey("xiaohongshu", userID)
-	cursor := ""
-	if d.History != nil {
-		if rec, ok, err := d.History.GetAuthor(authorKey); err == nil && ok && rec.HasMore {
-			cursor = rec.Cursor
-		}
-	}
 
 	for page := 0; ; page++ {
 		if msg, blocked := d.riskBlocked(); blocked {
@@ -144,7 +151,7 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 			break
 		}
 		if len(pageData.Data.Notes) == 0 {
-			d.saveUserCursor(authorKey, userID, "", false)
+			d.saveUserCursor(authorKey, userID, profileHandle, "", false)
 			break
 		}
 
@@ -179,13 +186,18 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 					if workID == "" {
 						workID = note.NoteID
 					}
+					postHandle := profileHandle
+					if postHandle == "" {
+						postHandle = rec.AuthorID
+					}
 					posts = append(posts, result.Post{
-						Site:     xhsSite,
-						WorkID:   workID,
-						AuthorID: rec.AuthorID,
-						Author:   rec.Author,
-						Title:    rec.Title,
-						Status:   result.Skipped,
+						Site:         xhsSite,
+						WorkID:       workID,
+						AuthorID:     rec.AuthorID,
+						Author:       rec.Author,
+						AuthorHandle: postHandle,
+						Title:        rec.Title,
+						Status:       result.Skipped,
 					})
 					counts.Skipped++
 					continue
@@ -193,7 +205,7 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 			}
 			noteURL := fmt.Sprintf("%s/explore/%s?xsec_token=%s&xsec_source=pc_user",
 				strings.TrimRight(xhsUserNoteBase, "/"), note.NoteID, url.QueryEscape(token))
-			res := d.Download(ctx, noteURL, cookie, force)
+			res := d.download(ctx, noteURL, cookie, force, profileHandle, false)
 			posts = append(posts, res.Posts...)
 			addXHSUserCounts(&counts, res.Status)
 			if res.Status != result.Skipped {
@@ -223,7 +235,7 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 		if pageData.Data.HasMore && nextCursor == cursor {
 			// 接口游标未前进时终止，避免单次任务内无限循环；同时清掉游标，
 			// 让下次运行从最新作品重新扫描。
-			d.saveUserCursor(authorKey, userID, "", false)
+			d.saveUserCursor(authorKey, userID, profileHandle, "", false)
 			break
 		}
 		cursorToSave := nextCursor
@@ -232,7 +244,7 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 			cursorToSave = cursor
 			hasMoreToSave = true
 		}
-		d.saveUserCursor(authorKey, userID, cursorToSave, hasMoreToSave)
+		d.saveUserCursor(authorKey, userID, profileHandle, cursorToSave, hasMoreToSave)
 		if limitReached || !pageData.Data.HasMore || nextCursor == "" {
 			break
 		}
@@ -250,16 +262,64 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 	return res
 }
 
-func (d *Downloader) saveUserCursor(authorKey, userID, cursor string, hasMore bool) {
+// xhsProfilePageURL 拼接用户主页地址；有 token 时携带 xsec_token。
+func xhsProfilePageURL(base, userID, token string) string {
+	profileURL := strings.TrimRight(base, "/") + "/user/profile/" + url.PathEscape(userID)
+	if token != "" {
+		profileURL += "?xsec_token=" + url.QueryEscape(token)
+	}
+	return profileURL
+}
+
+// fetchUserProfileRedID 从用户主页读取小红书号；失败时返回空串，不影响批量下载。
+func (d *Downloader) fetchUserProfileRedID(ctx context.Context, userID, profileToken, cookie string) string {
+	return d.fetchProfileRedID(ctx, xhsProfilePageURL(xhsUserNoteBase, userID, profileToken), cookie)
+}
+
+// fetchProfileRedID 请求主页页并解析 redId。
+//
+// 这是可选的元数据查询，只请求一次且不记录风控冷却：主页返回 429/461 等
+// 状态时仅放弃本次取号，不能阻断后续正常下载。
+func (d *Downloader) fetchProfileRedID(ctx context.Context, profileURL, cookie string) string {
+	cookieHeader := d.cookieForHost(hostOf(profileURL), cookie)
+	resp, err := d.HTTP.Get(ctx, httpclient.Request{
+		URL:    profileURL,
+		Header: pageHeaders(),
+		Cookie: cookieHeader,
+	})
+	if err != nil {
+		return ""
+	}
+	defer resp.Close()
+	if resp.StatusCode >= http.StatusBadRequest {
+		return ""
+	}
+	body, err := resp.ReadAll(maxPageBytes)
+	if err != nil {
+		return ""
+	}
+	finalURL := ""
+	if resp.URL != nil {
+		finalURL = resp.URL.String()
+	}
+	html := string(body)
+	if detectRiskControl(html, finalURL) {
+		return ""
+	}
+	return ParseProfileRedID(html)
+}
+
+func (d *Downloader) saveUserCursor(authorKey, userID, authorHandle, cursor string, hasMore bool) {
 	if d.History == nil || authorKey == "" {
 		return
 	}
 	_ = d.History.SaveAuthor(history.AuthorRecord{
-		Key:      authorKey,
-		Site:     "xiaohongshu",
-		AuthorID: userID,
-		Cursor:   cursor,
-		HasMore:  hasMore,
+		Key:          authorKey,
+		Site:         "xiaohongshu",
+		AuthorID:     userID,
+		AuthorHandle: authorHandle,
+		Cursor:       cursor,
+		HasMore:      hasMore,
 	})
 }
 

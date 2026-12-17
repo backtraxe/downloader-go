@@ -164,6 +164,9 @@ func TestParsePaceF(t *testing.T) {
 	if aweme.AuthorID != "author-1" {
 		t.Fatalf("author id=%q", aweme.AuthorID)
 	}
+	if aweme.AuthorHandle != "photo_x" {
+		t.Fatalf("author handle=%q", aweme.AuthorHandle)
+	}
 	if len(aweme.Images) != 3 {
 		t.Fatalf("images: %+v", aweme.Images)
 	}
@@ -199,6 +202,9 @@ func TestParsePaceFRenderData(t *testing.T) {
 	}
 	if aweme.ID != "7666381907030529443" || aweme.Author != "旧作者" || aweme.Desc != "旧结构笔记" {
 		t.Fatalf("%+v", aweme)
+	}
+	if aweme.AuthorHandle != "old" {
+		t.Fatalf("author handle=%q", aweme.AuthorHandle)
 	}
 	if len(aweme.Images) != 1 || aweme.Images[0].URL != "http://p3.example.com/old1.jpg" {
 		t.Fatalf("images: %+v", aweme.Images)
@@ -292,6 +298,92 @@ func TestImageSelectionSkipsWatermarkAndPrefersJPEG(t *testing.T) {
 	want := "https://p3.example.com/a~tplv-dy-aweme-images:q75.jpeg"
 	if len(aweme.Images) != 1 || aweme.Images[0].URL != want {
 		t.Fatalf("got %+v want %s", aweme.Images, want)
+	}
+}
+
+func TestExtractAuthorHandleFallbacks(t *testing.T) {
+	cases := []struct {
+		detail map[string]any
+		want   string
+	}{
+		{
+			detail: map[string]any{"authorInfo": map[string]any{"uniqueId": "", "shortId": "12345", "uid": "u1"}},
+			want:   "12345",
+		},
+		{
+			detail: map[string]any{"author": map[string]any{"unique_id": "dy-1", "short_id": "12345", "uid": "u2"}},
+			want:   "dy-1",
+		},
+		{
+			// authorInfo 缺少抖音号时继续查 author 对象。
+			detail: map[string]any{
+				"authorInfo": map[string]any{"nickname": "新作者", "uid": "u2"},
+				"author":     map[string]any{"short_id": "984513433", "uid": "u2"},
+			},
+			want: "984513433",
+		},
+		{
+			// short_id=0 表示未设置，不能当作抖音号。
+			detail: map[string]any{"authorInfo": map[string]any{"uniqueId": "", "shortId": "0", "uid": "u3"}},
+			want:   "",
+		},
+	}
+	for _, tc := range cases {
+		if got := awemeFromDetail(tc.detail).AuthorHandle; got != tc.want {
+			t.Errorf("handle=%q want %q", got, tc.want)
+		}
+	}
+}
+
+func TestParseUserInfoHandle(t *testing.T) {
+	cases := []struct {
+		body string
+		want string
+	}{
+		{`{"status_code":0,"user_info":{"unique_id":"","short_id":"984513433"}}`, "984513433"},
+		{`{"status_code":0,"user_info":{"unique_id":"dy_1","short_id":"984513433"}}`, "dy_1"},
+		{`{"status_code":0,"user_info":{"unique_id":"","short_id":0}}`, ""},
+	}
+	for _, tc := range cases {
+		if got := parseUserInfoHandle([]byte(tc.body)); got != tc.want {
+			t.Errorf("handle=%q want %q for %s", got, tc.want, tc.body)
+		}
+	}
+}
+
+func TestDownloadNoteCaptionConvertsBodyHashes(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/note/7666381907030529443":
+			detail := map[string]any{
+				"awemeId":    "7666381907030529443",
+				"desc":       "真开心啊！#圣诞节",
+				"authorInfo": map[string]any{"nickname": "作者甲", "uniqueId": "photo_x"},
+				"images": []any{
+					map[string]any{"urlList": []any{srv.URL + "/img1.png"}},
+				},
+			}
+			fmt.Fprint(w, makePaceFHTML(detail))
+		case "/img1.png":
+			writePNG(w)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	d := testDownloader(t)
+	res := d.DownloadNote(context.Background(), srv.URL+"/note/7666381907030529443", "UIFID=x; ttwid=y", false)
+	if res.Status != result.Downloaded || len(res.Posts) != 1 {
+		t.Fatalf("status %s posts=%+v msg %s", res.Status, res.Posts, res.Message)
+	}
+	post := res.Posts[0]
+	if post.AuthorHandle != "photo_x" {
+		t.Fatalf("author handle=%q", post.AuthorHandle)
+	}
+	if post.Title != "真开心啊！#圣诞节" || post.CaptionText != "真开心啊！$圣诞节" {
+		t.Fatalf("title=%q caption=%q", post.Title, post.CaptionText)
 	}
 }
 

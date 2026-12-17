@@ -57,7 +57,11 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 	if u.API == nil {
 		return 0, skipped, errors.New("telegram: nil API client")
 	}
-	caption := BuildCaption(post.Site, post.Author, post.Title)
+	title := post.CaptionText
+	if title == "" {
+		title = post.Title
+	}
+	caption := BuildCaption(post.Site, post.Author, post.AuthorHandle, title)
 
 	var media []FileInfo
 	var documents []string

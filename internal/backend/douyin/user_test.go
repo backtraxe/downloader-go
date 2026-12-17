@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,8 +14,10 @@ import (
 )
 
 func TestDownloadUserPaginatesAndResumes(t *testing.T) {
-	oldBase := userAPIBase
-	t.Cleanup(func() { userAPIBase = oldBase })
+	oldBase, oldInfoBase := userAPIBase, userInfoAPIBase
+	t.Cleanup(func() {
+		userAPIBase, userInfoAPIBase = oldBase, oldInfoBase
+	})
 
 	var srv *httptest.Server
 	detail := func(id, title, image string) map[string]any {
@@ -50,11 +53,18 @@ func TestDownloadUserPaginatesAndResumes(t *testing.T) {
 			http.Error(w, "unexpected cursor "+cursor, http.StatusBadRequest)
 		}
 	})
+	var infoHits atomic.Int32
+	mux.HandleFunc("/web/api/v2/user/info/", func(w http.ResponseWriter, r *http.Request) {
+		infoHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status_code":0,"user_info":{"unique_id":"","short_id":"984513433"}}`))
+	})
 	mux.HandleFunc("/img1.png", func(w http.ResponseWriter, r *http.Request) { writePNG(w) })
 	mux.HandleFunc("/img2.png", func(w http.ResponseWriter, r *http.Request) { writePNG(w) })
 	srv = httptest.NewServer(mux)
 	defer srv.Close()
 	userAPIBase = srv.URL
+	userInfoAPIBase = srv.URL
 
 	d := testDownloader(t)
 	d.History = history.Open(d.DataDir)
@@ -67,6 +77,12 @@ func TestDownloadUserPaginatesAndResumes(t *testing.T) {
 	}
 	if len(first.Posts[0].Files) != 1 {
 		t.Fatalf("first files=%v", first.Posts[0].Files)
+	}
+	if first.Posts[0].AuthorHandle != "984513433" {
+		t.Fatalf("author handle=%q want 984513433", first.Posts[0].AuthorHandle)
+	}
+	if infoHits.Load() != 1 {
+		t.Fatalf("user info hits=%d want 1", infoHits.Load())
 	}
 	cursor, found, err := d.History.GetAuthor(history.AuthorKey("douyin", "sec-1"))
 	if err != nil || !found || cursor.Cursor != "1" || !cursor.HasMore {
@@ -82,6 +98,12 @@ func TestDownloadUserPaginatesAndResumes(t *testing.T) {
 	}
 	if second.Posts[0].WorkID != "work-2" {
 		t.Fatalf("resume should continue from saved cursor: %+v", second.Posts)
+	}
+	if second.Posts[0].AuthorHandle != "984513433" {
+		t.Fatalf("cached author handle=%q want 984513433", second.Posts[0].AuthorHandle)
+	}
+	if infoHits.Load() != 1 {
+		t.Fatalf("cached 抖音号 still fetched: hits=%d", infoHits.Load())
 	}
 }
 
@@ -118,15 +140,17 @@ func TestDownloadUserRateLimit(t *testing.T) {
 }
 
 func TestDownloadUserStopsAtLimitWithinPage(t *testing.T) {
-	oldBase := userAPIBase
-	t.Cleanup(func() { userAPIBase = oldBase })
+	oldBase, oldInfoBase := userAPIBase, userInfoAPIBase
+	t.Cleanup(func() {
+		userAPIBase, userInfoAPIBase = oldBase, oldInfoBase
+	})
 
 	var srv *httptest.Server
 	detail := func(id, title, image string) map[string]any {
 		return map[string]any{
 			"awemeId":    id,
 			"desc":       title,
-			"authorInfo": map[string]any{"nickname": "作者", "uid": "author-1"},
+			"authorInfo": map[string]any{"nickname": "作者", "uid": "author-1", "uniqueId": "from_item"},
 			"images": []any{
 				map[string]any{"urlList": []any{srv.URL + image}},
 			},
@@ -149,11 +173,16 @@ func TestDownloadUserStopsAtLimitWithinPage(t *testing.T) {
 			"has_more":   false,
 		})
 	})
+	// 主页信息接口失败时继续使用作品自带的作者信息。
+	mux.HandleFunc("/web/api/v2/user/info/", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	})
 	mux.HandleFunc("/img1.png", func(w http.ResponseWriter, r *http.Request) { writePNG(w) })
 	mux.HandleFunc("/img2.png", func(w http.ResponseWriter, r *http.Request) { writePNG(w) })
 	srv = httptest.NewServer(mux)
 	defer srv.Close()
 	userAPIBase = srv.URL
+	userInfoAPIBase = srv.URL
 
 	d := testDownloader(t)
 	d.History = history.Open(d.DataDir)
@@ -167,6 +196,9 @@ func TestDownloadUserStopsAtLimitWithinPage(t *testing.T) {
 	first := d.DownloadUser(context.Background(), profile, cookie, false)
 	if first.Status != result.Downloaded || len(first.Posts) != 1 || first.Posts[0].WorkID != "work-1" {
 		t.Fatalf("first=%+v", first)
+	}
+	if first.Posts[0].AuthorHandle != "from_item" {
+		t.Fatalf("author handle=%q want from_item", first.Posts[0].AuthorHandle)
 	}
 	cursor, found, err := d.History.GetAuthor(authorKey)
 	if err != nil || !found || cursor.Cursor != "0" || !cursor.HasMore {

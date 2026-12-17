@@ -24,13 +24,17 @@ const (
 
 // Post 描述一次下载中单个作品的结果。
 type Post struct {
-	Site     string
-	WorkID   string
-	AuthorID string
-	Author   string
-	Title    string
-	Status   Status // 可选：播放列表逐 Post 判定；单 Post 时与顶层一致
-	Error    string // 可选：该 Post 的失败原因
+	Site         string
+	WorkID       string
+	AuthorID     string
+	Author       string
+	AuthorHandle string // 平台账号（小红书号/抖音号），caption 中作为话题标签展示
+	Title        string
+	// CaptionText 是 caption 展示的内容文本；为空时回退到 Title。
+	// 小红书/抖音正文（非标题）中的 # 会转换为 $，避免被当作话题标签。
+	CaptionText string
+	Status      Status // 可选：播放列表逐 Post 判定；单 Post 时与顶层一致
+	Error       string // 可选：该 Post 的失败原因
 	// Files 仅包含本次调用写入或覆盖的文件；已存在而跳过时不填。
 	Files []string
 }

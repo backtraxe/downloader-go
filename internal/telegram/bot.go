@@ -35,7 +35,7 @@ const (
 	requestTimeout = 60 * time.Second
 
 	// helpText 是 /start 与 /help 的回复。
-	helpText = "发链接即可：小红书 / 抖音图文或视频 / bilibili / youtube / instagram / x / 任意网页。产物会以相册或视频回传，caption 带 #作者 标签方便搜索。\n/caption N <链接> 指定每组 caption 位置。\n/force [N] <链接> 强制重下并回传，可选指定 caption 位置。\n/reupload [链接] 重新上传失败产物；带链接只重传该链接，不带链接重传本聊天全部失败记录"
+	helpText = "发链接即可：小红书 / 抖音图文或视频 / bilibili / youtube / instagram / x / 任意网页。产物会以相册或视频回传，caption 带 #作者 与平台号标签方便搜索。\n/caption N <链接> 指定每组 caption 位置。\n/force [N] <链接> 强制重下并回传，可选指定 caption 位置。\n/reupload [链接] 重新上传失败产物；带链接只重传该链接，不带链接重传本聊天全部失败记录"
 	// noURLText 是消息中没有链接时的回复。
 	noURLText = "没识别到链接，直接发链接（可带分享文案）即可。"
 	// captionUsageText 是非法 /caption 命令的用法提示。

@@ -26,8 +26,10 @@ const (
 )
 
 var (
-	userAPIBase  = "https://www.douyin.com"
-	userPagePath = "/aweme/v1/web/aweme/post/"
+	userAPIBase     = "https://www.douyin.com"
+	userPagePath    = "/aweme/v1/web/aweme/post/"
+	userInfoAPIBase = "https://www.iesdouyin.com"
+	userInfoAPIPath = "/web/api/v2/user/info/"
 )
 
 // IsUserProfileURL 判断是否为抖音用户主页。
@@ -118,20 +120,27 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 	if douyinsign.PickUIFID(jar) == "" {
 		return failed("缺少 UIFID（或 UIFID_TEMP），无法生成抖音签名，" + cookieRefreshHint)
 	}
+	authorKey := history.AuthorKey("douyin", secUID)
+	cursor := int64(0)
+	profileHandle := ""
+	if d.History != nil {
+		if rec, ok, err := d.History.GetAuthor(authorKey); err == nil && ok {
+			if rec.HasMore {
+				if saved, parseErr := strconv.ParseInt(rec.Cursor, 10, 64); parseErr == nil {
+					cursor = saved
+				}
+			}
+			profileHandle = rec.AuthorHandle
+		}
+	}
+	if profileHandle == "" {
+		profileHandle = d.fetchUserInfoHandle(ctx, secUID, cookie)
+	}
 	progress.Report(ctx, "开始批量下载抖音用户作品："+rawURL)
 
 	var posts []result.Post
 	var counts result.Counts
 	processed := 0
-	cursor := int64(0)
-	authorKey := history.AuthorKey("douyin", secUID)
-	if d.History != nil {
-		if rec, ok, err := d.History.GetAuthor(authorKey); err == nil && ok && rec.HasMore {
-			if saved, parseErr := strconv.ParseInt(rec.Cursor, 10, 64); parseErr == nil {
-				cursor = saved
-			}
-		}
-	}
 
 	for page := 0; ; page++ {
 		if page > 0 && !d.waitUser(ctx, d.userPageDelay()) {
@@ -146,10 +155,15 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 			break
 		}
 		if len(items) == 0 {
-			d.saveUserCursor(authorKey, secUID, 0, false)
+			d.saveUserCursor(authorKey, secUID, profileHandle, 0, false)
 			break
 		}
 
+		for index := range items {
+			if items[index].aweme != nil && items[index].aweme.AuthorHandle == "" {
+				items[index].aweme.AuthorHandle = profileHandle
+			}
+		}
 		limitReached := false
 		pageCompleted := true
 		for index, item := range items {
@@ -181,7 +195,7 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 			cursorToSave = cursor
 			hasMoreToSave = true
 		}
-		d.saveUserCursor(authorKey, secUID, cursorToSave, hasMoreToSave)
+		d.saveUserCursor(authorKey, secUID, profileHandle, cursorToSave, hasMoreToSave)
 		if !pageCompleted || limitReached || !hasMore || next == cursor {
 			break
 		}
@@ -196,16 +210,61 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 	return res
 }
 
-func (d *Downloader) saveUserCursor(authorKey, secUID string, cursor int64, hasMore bool) {
+// fetchUserInfoHandle 从用户信息接口读取抖音号；失败时返回空串，不影响作品下载。
+func (d *Downloader) fetchUserInfoHandle(ctx context.Context, secUID, cookie string) string {
+	query := url.Values{}
+	query.Set("sec_uid", secUID)
+	header := http.Header{}
+	header.Set("Accept", "application/json, text/plain, */*")
+	header.Set("Referer", "https://www.douyin.com/")
+	resp, err := d.HTTP.Get(ctx, httpclient.Request{
+		URL:    strings.TrimRight(userInfoAPIBase, "/") + userInfoAPIPath + "?" + query.Encode(),
+		Header: header,
+		Cookie: cookie,
+	})
+	if err != nil {
+		return ""
+	}
+	defer resp.Close()
+	if resp.StatusCode >= http.StatusBadRequest {
+		return ""
+	}
+	body, err := resp.ReadAll(maxPageBytes)
+	if err != nil {
+		return ""
+	}
+	return parseUserInfoHandle(body)
+}
+
+// parseUserInfoHandle 解析用户信息接口响应中的抖音号。
+func parseUserInfoHandle(body []byte) string {
+	var top map[string]any
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&top); err != nil {
+		return ""
+	}
+	for _, key := range []string{"user_info", "userInfo"} {
+		if info, ok := top[key].(map[string]any); ok {
+			if handle := authorHandleFrom(info); handle != "" {
+				return handle
+			}
+		}
+	}
+	return ""
+}
+
+func (d *Downloader) saveUserCursor(authorKey, secUID, authorHandle string, cursor int64, hasMore bool) {
 	if d.History == nil || authorKey == "" {
 		return
 	}
 	_ = d.History.SaveAuthor(history.AuthorRecord{
-		Key:      authorKey,
-		Site:     "douyin",
-		AuthorID: secUID,
-		Cursor:   strconv.FormatInt(cursor, 10),
-		HasMore:  hasMore,
+		Key:          authorKey,
+		Site:         "douyin",
+		AuthorID:     secUID,
+		AuthorHandle: authorHandle,
+		Cursor:       strconv.FormatInt(cursor, 10),
+		HasMore:      hasMore,
 	})
 }
 

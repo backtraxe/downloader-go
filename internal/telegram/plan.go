@@ -62,6 +62,16 @@ func Classify(path string) FileKind {
 // 转为 emoji_<码点>，组合表情的每个码点也参与编码，避免把原始表情直接
 // 当作可搜索标签。结果为空时返回空串，调用方据此省略该标签。
 func MakeTag(text string) string {
+	return makeTag(text, "author_")
+}
+
+// MakeHandleTag 把平台号（小红书号/抖音号）转换成 Telegram 话题标签；
+// 纯数字平台号使用 id_ 前缀，与作者标签的 author_ 前缀区分。
+func MakeHandleTag(text string) string {
+	return makeTag(text, "id_")
+}
+
+func makeTag(text, numericPrefix string) string {
 	var b strings.Builder
 	inEmoji := false
 	inSeparator := false
@@ -100,7 +110,7 @@ func MakeTag(text string) string {
 		return ""
 	}
 	if allDigits(tag) {
-		tag = "author_" + tag
+		tag = numericPrefix + tag
 	}
 	return "#" + tag
 }
@@ -131,17 +141,26 @@ func isEmojiRune(r rune) bool {
 // maxCaptionRunes 是 Telegram caption 的字符上限（按 rune 计）。
 const maxCaptionRunes = 1024
 
-// BuildCaption 生成媒体说明：先 #作者 #站点，含 emoji 或纯数字时另起一行保留原昵称，
-// 最后换行接标题。空标签省略；没有任何标签时只返回标题，避免出现前导换行。
-// 结果超过 Telegram 的 1024 字符上限时按 rune 边界截断，不会切坏 UTF-8。
-func BuildCaption(site, author, title string) string {
-	tags := make([]string, 0, 2)
-	if tag := MakeTag(author); tag != "" {
+// BuildCaption 生成媒体说明：先 #作者 #平台号 #站点，含 emoji 或纯数字的
+// 作者名另起一行保留原昵称，最后换行接标题/正文。空标签省略；没有任何标签时
+// 只返回标题，避免出现前导换行。结果超过 Telegram 的 1024 字符上限时按 rune
+// 边界截断，不会切坏 UTF-8。
+func BuildCaption(site, author, authorHandle, title string) string {
+	tags := make([]string, 0, 3)
+	addTag := func(tag string) {
+		if tag == "" {
+			return
+		}
+		for _, existing := range tags {
+			if existing == tag {
+				return
+			}
+		}
 		tags = append(tags, tag)
 	}
-	if tag := MakeTag(site); tag != "" {
-		tags = append(tags, tag)
-	}
+	addTag(MakeTag(author))
+	addTag(MakeHandleTag(authorHandle))
+	addTag(MakeTag(site))
 
 	lines := make([]string, 0, 3)
 	if len(tags) > 0 {

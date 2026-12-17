@@ -93,7 +93,7 @@ func TestParseInitialStateTrailingScript(t *testing.T) {
 func TestParseInitialState(t *testing.T) {
 	html := `<html><script>window.__INITIAL_STATE__ = ` +
 		`{"note":{"noteDetailMap":{"1":{"note":{` +
-		`"noteId":"1","title":"t","desc":"d","user":{"nickname":"u","userId":"uid-1"},` +
+		`"noteId":"1","title":"t","desc":"d","user":{"nickname":"u","userId":"uid-1","redId":"xhs-1","xsecToken":"user-tok"},` +
 		`"imageList":[{"urlDefault":"https://x/1.jpg"},{"urlPre":"https://x/2.webp"}]` +
 		`}}}}}</script></html>`
 
@@ -107,6 +107,12 @@ func TestParseInitialState(t *testing.T) {
 	if note.AuthorID != "uid-1" {
 		t.Fatalf("author id=%q", note.AuthorID)
 	}
+	if note.AuthorHandle != "xhs-1" {
+		t.Fatalf("author handle=%q", note.AuthorHandle)
+	}
+	if note.AuthorToken != "user-tok" {
+		t.Fatalf("author token=%q", note.AuthorToken)
+	}
 	if len(note.Images) != 2 {
 		t.Fatalf("images=%d want 2", len(note.Images))
 	}
@@ -115,6 +121,37 @@ func TestParseInitialState(t *testing.T) {
 	}
 	if note.VideoURL != "" || len(note.LivePairs) != 0 {
 		t.Fatalf("unexpected video/live: %+v", note)
+	}
+}
+
+func TestParseProfileRedID(t *testing.T) {
+	cases := []struct {
+		name string
+		html string
+		want string
+	}{
+		{
+			name: "profile userInfo",
+			html: `<script>window.__INITIAL_STATE__ = {"profile":{"userInfo":{"nickname":"城堡","redId":"277410541"}}}</script>`,
+			want: "277410541",
+		},
+		{
+			name: "userPageData basicInfo",
+			html: `<script>window.__INITIAL_STATE__ = {"userPageData":{"basicInfo":{"red_id":277410542}}}</script>`,
+			want: "277410542",
+		},
+		{
+			name: "missing",
+			html: `<script>window.__INITIAL_STATE__ = {"profile":{"userInfo":{}}}</script>`,
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ParseProfileRedID(tc.html); got != tc.want {
+				t.Fatalf("redId=%q want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -309,7 +346,7 @@ func newXSHSite(t *testing.T) *httptest.Server {
 				"noteId": "note1",
 				"title":  "测试标题",
 				"desc":   "描述",
-				"user":   map[string]any{"nickname": "作者", "userId": "author1"},
+				"user":   map[string]any{"nickname": "作者", "userId": "author1", "redId": "xhs-88"},
 				"imageList": []any{
 					map[string]any{"urlDefault": serverURL + "/img/1"},
 					map[string]any{"urlPre": serverURL + "/img/2"},
@@ -361,6 +398,9 @@ func TestDownloadWritesNumberedImages(t *testing.T) {
 	if post.Site != "xiaohongshu" || post.Author != "作者" || post.Title != "测试标题" || post.AuthorID != "author1" {
 		t.Fatalf("unexpected post: %+v", post)
 	}
+	if post.AuthorHandle != "xhs-88" || post.CaptionText != "测试标题" {
+		t.Fatalf("caption metadata: %+v", post)
+	}
 	if len(post.Files) != 2 {
 		t.Fatalf("files=%v want 2", post.Files)
 	}
@@ -370,6 +410,67 @@ func TestDownloadWritesNumberedImages(t *testing.T) {
 		}
 	}
 }
+func TestDownloadCaptionTextConvertsBodyHashesOnly(t *testing.T) {
+	cases := []struct {
+		name        string
+		title       string
+		desc        string
+		wantTitle   string
+		wantCaption string
+	}{
+		{
+			name:        "body desc",
+			desc:        "真开心啊！#圣诞节",
+			wantTitle:   "真开心啊！#圣诞节",
+			wantCaption: "真开心啊！$圣诞节",
+		},
+		{
+			name:        "title keeps hash",
+			title:       "标题#保留",
+			desc:        "正文#转换",
+			wantTitle:   "标题#保留",
+			wantCaption: "标题#保留",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var serverURL string
+			mux := http.NewServeMux()
+			mux.HandleFunc("/explore/note1", func(w http.ResponseWriter, r *http.Request) {
+				state := map[string]any{"note": map[string]any{"noteDetailMap": map[string]any{
+					"note1": map[string]any{"note": map[string]any{
+						"noteId": "note1",
+						"title":  tc.title,
+						"desc":   tc.desc,
+						"user":   map[string]any{"nickname": "作者", "userId": "author1", "redId": "xhs-88"},
+						"imageList": []any{
+							map[string]any{"urlDefault": serverURL + "/img/1"},
+						},
+					}},
+				}}}
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				fmt.Fprint(w, pageHTML(t, state))
+			})
+			mux.HandleFunc("/img/", func(w http.ResponseWriter, r *http.Request) { writePNG(t, w) })
+			server := newTLSServer(t, mux)
+			serverURL = server.URL
+
+			d := newTestDownloader(t)
+			res := d.Download(context.Background(), server.URL+"/explore/note1?xsec_token=tok", "a1=abc", false)
+			if res.Status != result.Downloaded || len(res.Posts) != 1 {
+				t.Fatalf("status=%s posts=%+v message=%s", res.Status, res.Posts, res.Message)
+			}
+			post := res.Posts[0]
+			if post.Title != tc.wantTitle || post.CaptionText != tc.wantCaption {
+				t.Fatalf("title=%q caption=%q, want %q / %q", post.Title, post.CaptionText, tc.wantTitle, tc.wantCaption)
+			}
+			if post.AuthorHandle != "xhs-88" {
+				t.Fatalf("author handle=%q", post.AuthorHandle)
+			}
+		})
+	}
+}
+
 func TestDownloadHistoryDedupesAcrossNames(t *testing.T) {
 	server := newXSHSite(t)
 	d := newTestDownloader(t)
@@ -656,5 +757,54 @@ func TestIsRiskStatus(t *testing.T) {
 		if got := isRiskStatus(code); got != want {
 			t.Fatalf("isRiskStatus(%d)=%v want %v", code, got, want)
 		}
+	}
+}
+
+func TestDownloadNoteProfileFallbackCarriesXsecToken(t *testing.T) {
+	oldBase := xhsUserNoteBase
+	t.Cleanup(func() { xhsUserNoteBase = oldBase })
+
+	var gotToken string
+	var serverURL string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/explore/note1", func(w http.ResponseWriter, r *http.Request) {
+		state := map[string]any{"note": map[string]any{"noteDetailMap": map[string]any{
+			"note1": map[string]any{"note": map[string]any{
+				"noteId": "note1",
+				"title":  "标题",
+				"user":   map[string]any{"nickname": "作者", "userId": "author1"},
+				"imageList": []any{
+					map[string]any{"urlDefault": serverURL + "/img/1"},
+				},
+			}},
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/user/profile/author1", func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.URL.Query().Get("xsec_token")
+		state := map[string]any{"profile": map[string]any{"userInfo": map[string]any{
+			"nickname": "作者",
+			"redId":    "277410541",
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/img/", func(w http.ResponseWriter, r *http.Request) { writePNG(t, w) })
+	server := newTLSServer(t, mux)
+	serverURL = server.URL
+	xhsUserNoteBase = server.URL
+
+	d := newTestDownloader(t)
+	d.lastPage = time.Now().Add(-time.Hour)
+	res := d.Download(context.Background(), server.URL+"/explore/note1?xsec_token=note-tok", "a1=abc", false)
+	if res.Status != result.Downloaded || len(res.Posts) != 1 {
+		t.Fatalf("status=%s posts=%+v message=%s", res.Status, res.Posts, res.Message)
+	}
+	if gotToken != "note-tok" {
+		t.Fatalf("profile fallback token=%q want note-tok", gotToken)
+	}
+	if res.Posts[0].AuthorHandle != "277410541" {
+		t.Fatalf("author handle=%q want 277410541", res.Posts[0].AuthorHandle)
 	}
 }
