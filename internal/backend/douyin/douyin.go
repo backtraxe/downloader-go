@@ -163,6 +163,7 @@ func (d *Downloader) DownloadNote(ctx context.Context, rawURL, cookie string, fo
 	if awemeID == "" {
 		awemeID = aweme.ID
 	}
+	d.ensureAuthorHandle(ctx, aweme, cookie)
 
 	return d.downloadAwemeNote(ctx, aweme, awemeID, rawURL, force)
 }
@@ -234,6 +235,7 @@ func (d *Downloader) DownloadVideo(ctx context.Context, rawURL, cookie string, f
 	if aweme.ID != "" {
 		awemeID = aweme.ID
 	}
+	d.ensureAuthorHandle(ctx, aweme, cookie)
 
 	video, _ := detail["video"].(map[string]any)
 	playURLs := videoPlayURLs(video)
@@ -325,6 +327,15 @@ func postResult(status result.Status, aweme *Aweme, message string, files []stri
 		post.Error = message
 	}
 	return result.Result{Status: status, Message: message, Posts: []result.Post{post}}
+}
+
+// ensureAuthorHandle 在作品详情缺少抖音号时，用作者 sec_uid 查询用户信息补齐。
+// 查询失败时返回空串，后续 Post 会回退到作者 ID。
+func (d *Downloader) ensureAuthorHandle(ctx context.Context, aweme *Aweme, cookie string) {
+	if aweme == nil || aweme.AuthorHandle != "" || aweme.AuthorSecUID == "" {
+		return
+	}
+	aweme.AuthorHandle = d.fetchUserInfoHandle(ctx, aweme.AuthorSecUID, cookie)
 }
 
 // postAuthorHandle 优先使用解析出的抖音号，缺失时回退到作者 ID。

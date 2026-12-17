@@ -406,3 +406,83 @@ func TestDownloadUserProfileRiskDoesNotBlockDownloads(t *testing.T) {
 		t.Fatalf("author handle=%q want 277410541", res.Posts[0].AuthorHandle)
 	}
 }
+
+func TestDownloadUserRefreshesUncheckedCachedHandle(t *testing.T) {
+	oldAPI, oldNote := xhsUserAPIBase, xhsUserNoteBase
+	t.Cleanup(func() {
+		xhsUserAPIBase, xhsUserNoteBase = oldAPI, oldNote
+	})
+
+	var srv *httptest.Server
+	var profileHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/user/profile/author1", func(w http.ResponseWriter, r *http.Request) {
+		profileHits.Add(1)
+		state := map[string]any{"profile": map[string]any{"userInfo": map[string]any{
+			"nickname": "作者",
+			"redId":    "277410541",
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/api/sns/web/v1/user_posted", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"notes":    []any{map[string]any{"note_id": "note1", "xsec_token": "tok"}},
+				"cursor":   "",
+				"has_more": false,
+			},
+		})
+	})
+	mux.HandleFunc("/explore/note1", func(w http.ResponseWriter, r *http.Request) {
+		state := map[string]any{"note": map[string]any{"noteDetailMap": map[string]any{
+			"note1": map[string]any{"note": map[string]any{
+				"noteId": "note1",
+				"title":  "标题",
+				"user":   map[string]any{"nickname": "作者", "userId": "author1"},
+				"imageList": []any{
+					map[string]any{"urlDefault": srv.URL + "/img/1"},
+				},
+			}},
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/img/1", func(w http.ResponseWriter, r *http.Request) { writePNG(t, w) })
+	srv = newTLSServer(t, mux)
+	defer srv.Close()
+	xhsUserAPIBase = srv.URL
+	xhsUserNoteBase = srv.URL
+
+	d := newTestDownloader(t)
+	d.History = history.Open(d.DataDir)
+	d.UserLimit = 1
+	d.UserPageDelay = time.Nanosecond
+	d.lastPage = time.Now().Add(-time.Hour)
+	key := history.AuthorKey("xiaohongshu", "author1")
+	if err := d.History.SaveAuthor(history.AuthorRecord{
+		Key:          key,
+		Site:         "xiaohongshu",
+		AuthorID:     "author1",
+		AuthorHandle: "wrong-old-id",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res := d.DownloadUser(context.Background(), "https://www.xiaohongshu.com/user/profile/author1", "a1=abc; web_session=x", false)
+	if res.Status != result.Downloaded || len(res.Posts) != 1 {
+		t.Fatalf("res=%+v", res)
+	}
+	if profileHits.Load() != 1 {
+		t.Fatalf("unchecked cache must trigger profile fetch, hits=%d", profileHits.Load())
+	}
+	if res.Posts[0].AuthorHandle != "277410541" {
+		t.Fatalf("author handle=%q want 277410541", res.Posts[0].AuthorHandle)
+	}
+	rec, found, err := d.History.GetAuthor(key)
+	if err != nil || !found || !rec.AuthorHandleChecked || rec.AuthorHandle != "277410541" {
+		t.Fatalf("author record=%+v found=%v err=%v", rec, found, err)
+	}
+}

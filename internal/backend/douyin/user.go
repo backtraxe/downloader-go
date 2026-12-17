@@ -130,7 +130,9 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 					cursor = saved
 				}
 			}
-			profileHandle = rec.AuthorHandle
+			if rec.AuthorHandleChecked {
+				profileHandle = rec.AuthorHandle
+			}
 		}
 	}
 	if profileHandle == "" {
@@ -159,9 +161,25 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 			break
 		}
 
+		if profileHandle == "" {
+			for _, item := range items {
+				if item.aweme != nil && item.aweme.AuthorSecUID != "" {
+					profileHandle = d.fetchUserInfoHandle(ctx, item.aweme.AuthorSecUID, cookie)
+					if profileHandle != "" {
+						break
+					}
+				}
+			}
+		}
 		for index := range items {
-			if items[index].aweme != nil && items[index].aweme.AuthorHandle == "" {
+			if items[index].aweme == nil {
+				continue
+			}
+			if items[index].aweme.AuthorHandle == "" {
 				items[index].aweme.AuthorHandle = profileHandle
+			}
+			if profileHandle == "" && items[index].aweme.AuthorHandle != "" {
+				profileHandle = items[index].aweme.AuthorHandle
 			}
 		}
 		limitReached := false
@@ -259,12 +277,13 @@ func (d *Downloader) saveUserCursor(authorKey, secUID, authorHandle string, curs
 		return
 	}
 	_ = d.History.SaveAuthor(history.AuthorRecord{
-		Key:          authorKey,
-		Site:         "douyin",
-		AuthorID:     secUID,
-		AuthorHandle: authorHandle,
-		Cursor:       strconv.FormatInt(cursor, 10),
-		HasMore:      hasMore,
+		Key:                 authorKey,
+		Site:                "douyin",
+		AuthorID:            secUID,
+		AuthorHandle:        authorHandle,
+		AuthorHandleChecked: authorHandle != "",
+		Cursor:              strconv.FormatInt(cursor, 10),
+		HasMore:             hasMore,
 	})
 }
 

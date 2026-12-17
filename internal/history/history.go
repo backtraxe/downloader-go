@@ -48,13 +48,14 @@ type WorkRecord struct {
 
 // AuthorRecord 记录用户主页批量下载的续传游标与平台号缓存。
 type AuthorRecord struct {
-	Key          string    `json:"key"`
-	Site         string    `json:"site"`
-	AuthorID     string    `json:"author_id"`
-	AuthorHandle string    `json:"author_handle,omitempty"`
-	Cursor       string    `json:"cursor,omitempty"`
-	HasMore      bool      `json:"has_more"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	Key                 string    `json:"key"`
+	Site                string    `json:"site"`
+	AuthorID            string    `json:"author_id"`
+	AuthorHandle        string    `json:"author_handle,omitempty"`
+	AuthorHandleChecked bool      `json:"author_handle_checked,omitempty"`
+	Cursor              string    `json:"cursor,omitempty"`
+	HasMore             bool      `json:"has_more"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 // Open 返回 dataDir 对应的历史存储；文件在首次写入时创建。

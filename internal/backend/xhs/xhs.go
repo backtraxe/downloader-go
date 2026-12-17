@@ -315,18 +315,16 @@ func (d *Downloader) download(ctx context.Context, rawURL, cookie string, force 
 		note.AuthorHandle = defaultHandle
 	}
 	if note.AuthorHandle == "" && allowProfileFetch && note.AuthorID != "" {
+		// 优先用作者 xsecToken；笔记 URL 的 xsec_token 属于笔记本身，
+		// 用到主页链接上可能落登录页或首页，解析出错误的小红书号。
 		token := note.AuthorToken
-		if u, err := url.Parse(finalURL); err == nil {
-			if queryToken := u.Query().Get("xsec_token"); queryToken != "" {
-				token = queryToken
+		if token == "" {
+			if u, err := url.Parse(finalURL); err == nil {
+				token = u.Query().Get("xsec_token")
 			}
 		}
 		profileURL := xhsProfilePageURL(xhsUserNoteBase, note.AuthorID, token)
 		note.AuthorHandle = d.fetchProfileRedID(ctx, profileURL, cookie)
-	}
-	if note.AuthorHandle == "" {
-		// 页面与主页都取不到小红书号时，回退内部作者 ID，保留稳定标签。
-		note.AuthorHandle = note.AuthorID
 	}
 
 	// 视频笔记但没取到直链时给出可定位的告警：streams 为空表示页面结构

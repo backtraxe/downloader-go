@@ -808,3 +808,106 @@ func TestDownloadNoteProfileFallbackCarriesXsecToken(t *testing.T) {
 		t.Fatalf("author handle=%q want 277410541", res.Posts[0].AuthorHandle)
 	}
 }
+
+func TestDownloadNoteProfileFallbackPrefersAuthorToken(t *testing.T) {
+	oldBase := xhsUserNoteBase
+	t.Cleanup(func() { xhsUserNoteBase = oldBase })
+
+	var gotToken string
+	var serverURL string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/explore/note1", func(w http.ResponseWriter, r *http.Request) {
+		state := map[string]any{"note": map[string]any{"noteDetailMap": map[string]any{
+			"note1": map[string]any{"note": map[string]any{
+				"noteId": "note1",
+				"title":  "标题",
+				"user": map[string]any{
+					"nickname":  "作者",
+					"userId":    "author1",
+					"xsecToken": "author-tok",
+				},
+				"imageList": []any{
+					map[string]any{"urlDefault": serverURL + "/img/1"},
+				},
+			}},
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/user/profile/author1", func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.URL.Query().Get("xsec_token")
+		state := map[string]any{"profile": map[string]any{"userInfo": map[string]any{
+			"nickname": "作者",
+			"redId":    "277410541",
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/img/", func(w http.ResponseWriter, r *http.Request) { writePNG(t, w) })
+	server := newTLSServer(t, mux)
+	serverURL = server.URL
+	xhsUserNoteBase = server.URL
+
+	d := newTestDownloader(t)
+	d.lastPage = time.Now().Add(-time.Hour)
+	res := d.Download(context.Background(), server.URL+"/explore/note1?xsec_token=note-tok", "a1=abc", false)
+	if res.Status != result.Downloaded || len(res.Posts) != 1 {
+		t.Fatalf("status=%s posts=%+v message=%s", res.Status, res.Posts, res.Message)
+	}
+	if gotToken != "author-tok" {
+		t.Fatalf("profile fallback token=%q want author-tok", gotToken)
+	}
+	if res.Posts[0].AuthorHandle != "277410541" {
+		t.Fatalf("author handle=%q want 277410541", res.Posts[0].AuthorHandle)
+	}
+}
+
+func TestDownloadNoteProfileFallbackRejectsWrongRedirect(t *testing.T) {
+	oldBase := xhsUserNoteBase
+	t.Cleanup(func() { xhsUserNoteBase = oldBase })
+
+	var serverURL string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/explore/note1", func(w http.ResponseWriter, r *http.Request) {
+		state := map[string]any{"note": map[string]any{"noteDetailMap": map[string]any{
+			"note1": map[string]any{"note": map[string]any{
+				"noteId": "note1",
+				"title":  "标题",
+				"user":   map[string]any{"nickname": "作者", "userId": "author1"},
+				"imageList": []any{
+					map[string]any{"urlDefault": serverURL + "/img/1"},
+				},
+			}},
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/user/profile/author1", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, serverURL+"/", http.StatusFound)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		state := map[string]any{"profile": map[string]any{"userInfo": map[string]any{
+			"nickname": "其他人",
+			"redId":    "999999999",
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/img/", func(w http.ResponseWriter, r *http.Request) { writePNG(t, w) })
+	server := newTLSServer(t, mux)
+	serverURL = server.URL
+	xhsUserNoteBase = server.URL
+
+	d := newTestDownloader(t)
+	d.lastPage = time.Now().Add(-time.Hour)
+	res := d.Download(context.Background(), server.URL+"/explore/note1?xsec_token=note-tok", "a1=abc", false)
+	if res.Status != result.Downloaded || len(res.Posts) != 1 {
+		t.Fatalf("status=%s posts=%+v message=%s", res.Status, res.Posts, res.Message)
+	}
+	if got := res.Posts[0].AuthorHandle; got == "999999999" {
+		t.Fatalf("wrong redirect leaked another user's redId: %q", got)
+	}
+	if got := res.Posts[0].AuthorHandle; got != "" {
+		t.Fatalf("author handle=%q want empty instead of internal author id", got)
+	}
+}

@@ -53,6 +53,7 @@ type Aweme struct {
 	ID           string
 	Desc         string
 	AuthorID     string
+	AuthorSecUID string
 	Author       string
 	AuthorHandle string
 	Images       []Image
@@ -269,6 +270,7 @@ func awemeFromDetail(detail map[string]any) *Aweme {
 		ID:           firstString(detail, "aweme_id", "awemeId"),
 		Desc:         firstString(detail, "desc"),
 		AuthorID:     extractAuthorID(detail),
+		AuthorSecUID: extractAuthorSecUID(detail),
 		Author:       extractAuthor(detail),
 		AuthorHandle: extractAuthorHandle(detail),
 	}
@@ -304,6 +306,11 @@ func extractAuthor(detail map[string]any) string {
 // 优先 uid/id，其次 sec_uid/secUid；字段缺失时返回空串，由调用方回退。
 func extractAuthorID(detail map[string]any) string {
 	return firstAuthorField(detail, "uid", "id", "sec_uid", "secUid", "user_id", "userId")
+}
+
+// extractAuthorSecUID 取作者 sec_uid，用于在作品详情缺少抖音号时补查用户信息。
+func extractAuthorSecUID(detail map[string]any) string {
+	return firstAuthorField(detail, "secUid", "sec_uid", "sec_user_id", "secUserId")
 }
 
 // extractAuthorHandle 取展示用抖音号：uniqueId/unique_id，其次

@@ -977,3 +977,51 @@ func TestPageRetriesTransient(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDownloadNoteFetchesDouyinHandleFromUserInfo(t *testing.T) {
+	oldInfoBase := userInfoAPIBase
+	t.Cleanup(func() { userInfoAPIBase = oldInfoBase })
+
+	var seenSecUID string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/note/7666381907030529443":
+			detail := map[string]any{
+				"awemeId": "7666381907030529443",
+				"desc":    "缺抖音号的图文",
+				"authorInfo": map[string]any{
+					"nickname": "作者甲",
+					"uid":      "uid-1",
+					"secUid":   "sec-1",
+				},
+				"images": []any{
+					map[string]any{"urlList": []any{srv.URL + "/img1.png"}},
+				},
+			}
+			fmt.Fprint(w, makePaceFHTML(detail))
+		case "/web/api/v2/user/info/":
+			seenSecUID = r.URL.Query().Get("sec_uid")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status_code":0,"user_info":{"unique_id":"","short_id":"984513433"}}`))
+		case "/img1.png":
+			writePNG(w)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	userInfoAPIBase = srv.URL
+
+	d := testDownloader(t)
+	res := d.DownloadNote(context.Background(), srv.URL+"/note/7666381907030529443", "UIFID=x; ttwid=y", false)
+	if res.Status != result.Downloaded || len(res.Posts) != 1 {
+		t.Fatalf("status %s posts=%+v msg %s", res.Status, res.Posts, res.Message)
+	}
+	if seenSecUID != "sec-1" {
+		t.Fatalf("user info sec_uid=%q want sec-1", seenSecUID)
+	}
+	if res.Posts[0].AuthorHandle != "984513433" {
+		t.Fatalf("author handle=%q want 984513433", res.Posts[0].AuthorHandle)
+	}
+}

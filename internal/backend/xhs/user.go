@@ -107,7 +107,9 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 			if rec.HasMore {
 				cursor = rec.Cursor
 			}
-			profileHandle = rec.AuthorHandle
+			if rec.AuthorHandleChecked {
+				profileHandle = rec.AuthorHandle
+			}
 		}
 	}
 	if profileHandle == "" {
@@ -186,16 +188,12 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 					if workID == "" {
 						workID = note.NoteID
 					}
-					postHandle := profileHandle
-					if postHandle == "" {
-						postHandle = rec.AuthorID
-					}
 					posts = append(posts, result.Post{
 						Site:         xhsSite,
 						WorkID:       workID,
 						AuthorID:     rec.AuthorID,
 						Author:       rec.Author,
-						AuthorHandle: postHandle,
+						AuthorHandle: profileHandle,
 						Title:        rec.Title,
 						Status:       result.Skipped,
 					})
@@ -276,10 +274,26 @@ func (d *Downloader) fetchUserProfileRedID(ctx context.Context, userID, profileT
 	return d.fetchProfileRedID(ctx, xhsProfilePageURL(xhsUserNoteBase, userID, profileToken), cookie)
 }
 
+// xhsProfilePathUserID 提取 /user/profile/<id> 中的 id。
+func xhsProfilePathUserID(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	path := strings.TrimRight(u.Path, "/")
+	const marker = "/user/profile/"
+	index := strings.LastIndex(path, marker)
+	if index < 0 {
+		return ""
+	}
+	return path[index+len(marker):]
+}
+
 // fetchProfileRedID 请求主页页并解析 redId。
 //
 // 这是可选的元数据查询，只请求一次且不记录风控冷却：主页返回 429/461 等
-// 状态时仅放弃本次取号，不能阻断后续正常下载。
+// 状态时仅放弃本次取号，不能阻断后续正常下载。若请求被重定向到登录页、
+// 首页或其他用户主页，放弃解析，避免把页面上其他人的 redId 当成本作者。
 func (d *Downloader) fetchProfileRedID(ctx context.Context, profileURL, cookie string) string {
 	cookieHeader := d.cookieForHost(hostOf(profileURL), cookie)
 	resp, err := d.HTTP.Get(ctx, httpclient.Request{
@@ -298,9 +312,13 @@ func (d *Downloader) fetchProfileRedID(ctx context.Context, profileURL, cookie s
 	if err != nil {
 		return ""
 	}
-	finalURL := ""
-	if resp.URL != nil {
+	finalURL := profileURL
+	if resp.URL != nil && resp.URL.String() != "" {
 		finalURL = resp.URL.String()
+	}
+	wantUserID := xhsProfilePathUserID(profileURL)
+	if wantUserID == "" || xhsProfilePathUserID(finalURL) != wantUserID {
+		return ""
 	}
 	html := string(body)
 	if detectRiskControl(html, finalURL) {
@@ -314,12 +332,13 @@ func (d *Downloader) saveUserCursor(authorKey, userID, authorHandle, cursor stri
 		return
 	}
 	_ = d.History.SaveAuthor(history.AuthorRecord{
-		Key:          authorKey,
-		Site:         "xiaohongshu",
-		AuthorID:     userID,
-		AuthorHandle: authorHandle,
-		Cursor:       cursor,
-		HasMore:      hasMore,
+		Key:                 authorKey,
+		Site:                "xiaohongshu",
+		AuthorID:            userID,
+		AuthorHandle:        authorHandle,
+		AuthorHandleChecked: authorHandle != "",
+		Cursor:              cursor,
+		HasMore:             hasMore,
 	})
 }
 
