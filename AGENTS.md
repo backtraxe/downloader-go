@@ -9,6 +9,7 @@
 cmd/downloader/        子命令入口（run / bot / upload / cookie / history / version）
 internal/config        config.json 加载与旧 telegram.json 兼容
 internal/logging       请求级 [rXXXXXXX] 日志
+internal/progress      基于 context 的轻量进度通知（无 Reporter 时为 no-op）
 internal/result        Status / Result / Post 契约
 internal/sites         URL→站点名、Cookie 文件定位
 internal/urlutil       链接提取、URL 归一化、短链展开
@@ -146,9 +147,12 @@ gh release view v0.1.1 --json tagName,isDraft,isPrerelease,assets
   才重下，大小只留档、不作为重下依据。
 - **用户批量下载**：抖音/小红书主页链接直接接入 run/bot；默认每次处理
   50 个未跳过作品，按平台顺序（通常新到旧）分页，保存续传游标，并限速。
-- **Telegram 限制**：文件 ≤50MB、照片 ≤10MB、相册每组 ≤10 项；超限视频
-  按 45MiB 目标切成可播放时间片，超限片段继续细分，仍超限则跳过，不能让
-  单条消息失败中断整批。
+- **Telegram 限制**：文件 ≤50MB、照片 ≤10MB、相册每组 ≤10 项且按相册请求
+  总体积约 49MiB 分组；超限视频按 45MiB 目标切成可播放时间片（片段
+  caption 标注 `分段 i/n` 与时间范围），超限片段继续细分，仍超限则跳过，
+  不能让单条消息失败中断整批。
+- **失败重传**：`/reupload`（可带链接）与 `/force` 复用 bot 进程内的失败产物
+  记录直接重传，不重新下载；记录不持久化，重启后需重发链接。
 - **凭据保密**：Cookie、`config.json`、`download/` 不提交、不打印 Cookie
   值或 bot token（错误信息也要脱敏）。
 - **许可证**：整体 MIT；`internal/douyinsign/` 保留 Apache-2.0 文件头，
