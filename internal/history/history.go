@@ -46,13 +46,17 @@ type WorkRecord struct {
 	Complete bool `json:"complete,omitempty"`
 }
 
+// AuthorHandleCacheVersion 是平台号解析规则的缓存版本；解析逻辑变化时递增，
+// 让旧版本缓存的平台号自动失效并重新获取。
+const AuthorHandleCacheVersion = 2
+
 // AuthorRecord 记录用户主页批量下载的续传游标与平台号缓存。
 type AuthorRecord struct {
 	Key                 string    `json:"key"`
 	Site                string    `json:"site"`
 	AuthorID            string    `json:"author_id"`
 	AuthorHandle        string    `json:"author_handle,omitempty"`
-	AuthorHandleChecked bool      `json:"author_handle_checked,omitempty"`
+	AuthorHandleVersion int       `json:"author_handle_version,omitempty"`
 	Cursor              string    `json:"cursor,omitempty"`
 	HasMore             bool      `json:"has_more"`
 	UpdatedAt           time.Time `json:"updated_at"`

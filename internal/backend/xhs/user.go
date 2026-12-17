@@ -107,7 +107,7 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 			if rec.HasMore {
 				cursor = rec.Cursor
 			}
-			if rec.AuthorHandleChecked {
+			if rec.AuthorHandleVersion >= history.AuthorHandleCacheVersion {
 				profileHandle = rec.AuthorHandle
 			}
 		}
@@ -324,7 +324,14 @@ func (d *Downloader) fetchProfileRedID(ctx context.Context, profileURL, cookie s
 	if detectRiskControl(html, finalURL) {
 		return ""
 	}
-	return ParseProfileRedID(html)
+	return parseProfileRedID(html, wantUserID)
+}
+
+func authorHandleVersion(handle string) int {
+	if handle == "" {
+		return 0
+	}
+	return history.AuthorHandleCacheVersion
 }
 
 func (d *Downloader) saveUserCursor(authorKey, userID, authorHandle, cursor string, hasMore bool) {
@@ -336,7 +343,7 @@ func (d *Downloader) saveUserCursor(authorKey, userID, authorHandle, cursor stri
 		Site:                "xiaohongshu",
 		AuthorID:            userID,
 		AuthorHandle:        authorHandle,
-		AuthorHandleChecked: authorHandle != "",
+		AuthorHandleVersion: authorHandleVersion(authorHandle),
 		Cursor:              cursor,
 		HasMore:             hasMore,
 	})

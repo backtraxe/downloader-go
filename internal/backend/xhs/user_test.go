@@ -482,7 +482,7 @@ func TestDownloadUserRefreshesUncheckedCachedHandle(t *testing.T) {
 		t.Fatalf("author handle=%q want 277410541", res.Posts[0].AuthorHandle)
 	}
 	rec, found, err := d.History.GetAuthor(key)
-	if err != nil || !found || !rec.AuthorHandleChecked || rec.AuthorHandle != "277410541" {
+	if err != nil || !found || rec.AuthorHandleVersion < history.AuthorHandleCacheVersion || rec.AuthorHandle != "277410541" {
 		t.Fatalf("author record=%+v found=%v err=%v", rec, found, err)
 	}
 }

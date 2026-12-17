@@ -141,6 +141,11 @@ func TestParseProfileRedID(t *testing.T) {
 			want: "277410542",
 		},
 		{
+			name: "desktop wrapped userPageData",
+			html: `<script>window.__INITIAL_STATE__ = {"user":{"userPageData":{"_rawValue":{"basicInfo":{"userId":"uid-1","redId":"banlishiwolaopo"}}}}}</script>`,
+			want: "banlishiwolaopo",
+		},
+		{
 			name: "missing",
 			html: `<script>window.__INITIAL_STATE__ = {"profile":{"userInfo":{}}}</script>`,
 			want: "",
@@ -941,5 +946,41 @@ func TestDownloadNoteProfileFallbackRejectsWrongRedirect(t *testing.T) {
 	}
 	if got := res.Posts[0].AuthorHandle; got != "" {
 		t.Fatalf("author handle=%q want empty instead of internal author id", got)
+	}
+}
+
+func TestParseInitialStateSSRNoteData(t *testing.T) {
+	html := `<script>window.__INITIAL_STATE__ = {"noteData":{"data":{"noteData":{` +
+		`"noteId":"6b22eada000000002503830b","type":"video","title":"难道不是辣条音吗",` +
+		`"desc":"正文","user":{"userId":"uid-1","nickName":"万有尹栗"},` +
+		`"video":{"consumer":{"originVideoKey":"1040g2so328rpbp0b30e05q6mp8nodip40pdc038"},` +
+		`"media":{"stream":{"h264":[{"masterUrl":"http://sns-video-v6.xhscdn.com/stream/low.mp4","streamType":259}]}}}` +
+		`}}}}}</script>`
+
+	note, err := ParseInitialState(html)
+	if err != nil {
+		t.Fatalf("ParseInitialState: %v", err)
+	}
+	if note.ID != "6b22eada000000002503830b" || note.Title != "难道不是辣条音吗" || note.Author != "万有尹栗" {
+		t.Fatalf("note=%+v", note)
+	}
+	if note.VideoURL != "https://sns-video-bd.xhscdn.com/1040g2so328rpbp0b30e05q6mp8nodip40pdc038" {
+		t.Fatalf("video=%q want origin URL", note.VideoURL)
+	}
+}
+
+func TestParseInitialStatePrefersUnwatermarkedStream(t *testing.T) {
+	html := `<script>window.__INITIAL_STATE__ = {"note":{"noteDetailMap":{"v1":{"note":{` +
+		`"noteId":"v1","video":{"media":{"stream":{"h264":[` +
+		`{"masterUrl":"https://x/watermarked.mp4","qualityType":"HD","height":1080,"width":1920,"streamType":259},` +
+		`{"masterUrl":"https://x/clean.mp4","qualityType":"HD","height":1080,"width":1920,"streamType":258}]}}}` +
+		`}}}}}</script>`
+
+	note, err := ParseInitialState(html)
+	if err != nil {
+		t.Fatalf("ParseInitialState: %v", err)
+	}
+	if note.VideoURL != "https://x/clean.mp4" {
+		t.Fatalf("video=%q want unwatermarked stream", note.VideoURL)
 	}
 }

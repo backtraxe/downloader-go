@@ -274,8 +274,10 @@ func extractInitialState(html string) (string, bool) {
 
 // ParseInitialState 从页面 HTML 中提取第一条笔记。
 //
-// 找不到 window.__INITIAL_STATE__ 返回 ErrNoInitialState；noteDetailMap
-// 缺失或为空返回 ErrNoNoteData；JSON 损坏时返回带原因的错误。
+// 兼容旧版 window.__INITIAL_STATE__.note.noteDetailMap 与新版 SSR
+// noteData.data.noteData 两种结构。找不到 window.__INITIAL_STATE__ 返回
+// ErrNoInitialState；笔记数据缺失或为空返回 ErrNoNoteData；JSON 损坏时返回
+// 带原因的错误。
 func ParseInitialState(html string) (*Note, error) {
 	raw, ok := extractInitialState(html)
 	if !ok {
@@ -298,92 +300,141 @@ func ParseInitialState(html string) (*Note, error) {
 
 	key, detail, err := firstDetail(top.Note.NoteDetailMap)
 	if err != nil {
+		if ssrDetail, ok := ssrNoteDetail(stateJSON); ok {
+			key, detail, err = "", ssrDetail, nil
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 
-	var entry struct {
-		Note struct {
-			NoteID string `json:"noteId"`
-			Title  string `json:"title"`
-			Desc   string `json:"desc"`
-			User   struct {
-				Nickname       string          `json:"nickname"`
-				NickName       string          `json:"nickName"`
-				UserID         string          `json:"userId"`
-				UserIDSnake    string          `json:"user_id"`
-				RedID          json.RawMessage `json:"redId"`
-				RedIDSnake     json.RawMessage `json:"red_id"`
-				XsecToken      string          `json:"xsecToken"`
-				XsecTokenSnake string          `json:"xsec_token"`
-				ID             string          `json:"id"`
-			} `json:"user"`
-			ImageList []rawImage `json:"imageList"`
-			Video     *rawVideo  `json:"video"`
-			TagList   []struct {
-				Name string `json:"name"`
-			} `json:"tagList"`
-		} `json:"note"`
+	rawNoteData, err := decodeRawNote(detail)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(detail, &entry); err != nil {
-		return nil, fmt.Errorf("xhs: decode note detail: %w", err)
-	}
-	authorID := entry.Note.User.UserID
+	authorID := rawNoteData.User.UserID
 	if authorID == "" {
-		authorID = entry.Note.User.UserIDSnake
+		authorID = rawNoteData.User.UserIDSnake
 	}
 	if authorID == "" {
-		authorID = entry.Note.User.ID
+		authorID = rawNoteData.User.ID
 	}
-	authorHandle := rawText(entry.Note.User.RedID)
+	authorHandle := rawText(rawNoteData.User.RedID)
 	if authorHandle == "" {
-		authorHandle = rawText(entry.Note.User.RedIDSnake)
+		authorHandle = rawText(rawNoteData.User.RedIDSnake)
 	}
-	authorToken := entry.Note.User.XsecToken
+	authorToken := rawNoteData.User.XsecToken
 	if authorToken == "" {
-		authorToken = entry.Note.User.XsecTokenSnake
+		authorToken = rawNoteData.User.XsecTokenSnake
 	}
 	note := &Note{
 		ID:           key,
-		Title:        entry.Note.Title,
-		Desc:         entry.Note.Desc,
+		Title:        rawNoteData.Title,
+		Desc:         rawNoteData.Desc,
 		AuthorID:     authorID,
-		Author:       entry.Note.User.Nickname,
+		Author:       rawNoteData.User.Nickname,
 		AuthorHandle: authorHandle,
 		AuthorToken:  authorToken,
 	}
 	if note.ID == "" {
-		note.ID = entry.Note.NoteID
+		note.ID = rawNoteData.NoteID
 	}
 	if note.Author == "" {
-		note.Author = entry.Note.User.NickName
+		note.Author = rawNoteData.User.NickName
 	}
-	for _, tag := range entry.Note.TagList {
+	for _, tag := range rawNoteData.TagList {
 		if tag.Name != "" {
 			note.tags = append(note.tags, tag.Name)
 		}
 	}
 
-	note.Images = make([]Image, 0, len(entry.Note.ImageList))
-	note.liveByIndex = make([]string, len(entry.Note.ImageList))
-	for index, raw := range entry.Note.ImageList {
-		imgURL := ensureHTTPS(imageURL(raw))
+	note.Images = make([]Image, 0, len(rawNoteData.ImageList))
+	note.liveByIndex = make([]string, len(rawNoteData.ImageList))
+	for index, rawImageItem := range rawNoteData.ImageList {
+		imgURL := ensureHTTPS(imageURL(rawImageItem))
 		note.Images = append(note.Images, Image{
 			URL: imgURL,
 			Ext: media.GuessExtension(imgURL, "", ""),
 		})
-		liveURL := ensureHTTPS(livePhotoURL(raw))
+		liveURL := ensureHTTPS(livePhotoURL(rawImageItem))
 		note.liveByIndex[index] = liveURL
 		if liveURL != "" {
 			note.LivePairs = append(note.LivePairs, Pair{ImageURL: imgURL, VideoURL: liveURL})
 		}
 	}
-	if entry.Note.Video != nil {
+	if rawNoteData.Video != nil {
 		note.hasVideo = true
-		videoLink, streamKeys := videoURL(*entry.Note.Video)
+		videoLink, streamKeys := videoURL(*rawNoteData.Video)
 		note.VideoURL = ensureHTTPS(videoLink)
 		note.videoStreamKeys = streamKeys
 	}
 	return note, nil
+}
+
+// rawNote 是笔记详情中与解析相关的字段；兼容旧版 "note" 包装与新版直接
+// noteData 对象。
+type rawNote struct {
+	NoteID string `json:"noteId"`
+	Title  string `json:"title"`
+	Desc   string `json:"desc"`
+	User   struct {
+		Nickname       string          `json:"nickname"`
+		NickName       string          `json:"nickName"`
+		UserID         string          `json:"userId"`
+		UserIDSnake    string          `json:"user_id"`
+		RedID          json.RawMessage `json:"redId"`
+		RedIDSnake     json.RawMessage `json:"red_id"`
+		XsecToken      string          `json:"xsecToken"`
+		XsecTokenSnake string          `json:"xsec_token"`
+		ID             string          `json:"id"`
+	} `json:"user"`
+	ImageList []rawImage `json:"imageList"`
+	Video     *rawVideo  `json:"video"`
+	TagList   []struct {
+		Name string `json:"name"`
+	} `json:"tagList"`
+}
+
+func (n rawNote) empty() bool {
+	return n.NoteID == "" && n.Title == "" && n.Desc == "" &&
+		len(n.ImageList) == 0 && n.Video == nil &&
+		n.User.Nickname == "" && n.User.NickName == "" && n.User.UserID == ""
+}
+
+func decodeRawNote(detail json.RawMessage) (rawNote, error) {
+	var wrapped struct {
+		Note rawNote `json:"note"`
+	}
+	if err := json.Unmarshal(detail, &wrapped); err != nil {
+		return rawNote{}, fmt.Errorf("xhs: decode note detail: %w", err)
+	}
+	if !wrapped.Note.empty() {
+		return wrapped.Note, nil
+	}
+	var direct rawNote
+	if err := json.Unmarshal(detail, &direct); err != nil {
+		return rawNote{}, fmt.Errorf("xhs: decode note detail: %w", err)
+	}
+	return direct, nil
+}
+
+// ssrNoteDetail 提取新版页面 noteData.data.noteData。
+func ssrNoteDetail(stateJSON string) (json.RawMessage, bool) {
+	var ssr struct {
+		NoteData struct {
+			Data struct {
+				NoteData json.RawMessage `json:"noteData"`
+			} `json:"data"`
+		} `json:"noteData"`
+	}
+	if err := json.Unmarshal([]byte(stateJSON), &ssr); err != nil {
+		return nil, false
+	}
+	raw := bytes.TrimSpace(ssr.NoteData.Data.NoteData)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil, false
+	}
+	return raw, true
 }
 
 // rawText 把 JSON 字符串或数字标量转成字符串，空值返回空串。
@@ -403,12 +454,13 @@ func rawText(raw json.RawMessage) string {
 	return ""
 }
 
-// profileRedIDPattern 在初始状态无法整体解码时兜底提取主页小红书号。
-var profileRedIDPattern = regexp.MustCompile(`"redId"\s*:\s*(?:"([^"]+)"|(\d+))`)
-
 // ParseProfileRedID 从用户主页 HTML 的内嵌状态提取小红书号。
-// 优先读取 profile.userInfo.redId，兼容 userPageData.basicInfo.redId。
+// 兼容移动端 profile.userInfo.redId 与桌面端 user.userPageData.basicInfo.redId。
 func ParseProfileRedID(html string) string {
+	return parseProfileRedID(html, "")
+}
+
+func parseProfileRedID(html, expectedUserID string) string {
 	raw, ok := extractInitialState(html)
 	if !ok {
 		if match := initialStatePattern.FindStringSubmatch(html); match != nil {
@@ -418,37 +470,95 @@ func ParseProfileRedID(html string) string {
 		}
 	}
 	stateJSON := NormalizeUndefined(raw)
-	var top struct {
-		Profile struct {
-			UserInfo struct {
-				RedID      json.RawMessage `json:"redId"`
-				RedIDSnake json.RawMessage `json:"red_id"`
-			} `json:"userInfo"`
-		} `json:"profile"`
-		UserPageData struct {
-			BasicInfo struct {
-				RedID      json.RawMessage `json:"redId"`
-				RedIDSnake json.RawMessage `json:"red_id"`
-			} `json:"basicInfo"`
-		} `json:"userPageData"`
+	var top map[string]any
+	dec := json.NewDecoder(strings.NewReader(stateJSON))
+	dec.UseNumber()
+	if err := dec.Decode(&top); err != nil {
+		return ""
 	}
-	if err := json.Unmarshal([]byte(stateJSON), &top); err == nil {
-		for _, raw := range []json.RawMessage{
-			top.Profile.UserInfo.RedID, top.Profile.UserInfo.RedIDSnake,
-			top.UserPageData.BasicInfo.RedID, top.UserPageData.BasicInfo.RedIDSnake,
-		} {
-			if value := rawText(raw); value != "" {
+	return profileRedIDFromState(top, expectedUserID)
+}
+
+func profileRedIDFromState(top map[string]any, expectedUserID string) string {
+	if profile, ok := top["profile"].(map[string]any); ok {
+		if info, ok := profile["userInfo"].(map[string]any); ok {
+			if value := matchingProfileRedID(info, expectedUserID); value != "" {
 				return value
 			}
 		}
 	}
-	if match := profileRedIDPattern.FindStringSubmatch(stateJSON); match != nil {
-		if match[1] != "" {
-			return strings.TrimSpace(match[1])
+	var pages []map[string]any
+	if user, ok := top["user"].(map[string]any); ok {
+		if page, ok := user["userPageData"].(map[string]any); ok {
+			pages = append(pages, page)
 		}
-		return match[2]
+	}
+	if page, ok := top["userPageData"].(map[string]any); ok {
+		pages = append(pages, page)
+	}
+	for _, page := range pages {
+		if basic := userPageBasicInfo(page); basic != nil {
+			if value := matchingProfileRedID(basic, expectedUserID); value != "" {
+				return value
+			}
+		}
 	}
 	return ""
+}
+
+// userPageBasicInfo 解包 Vue ref 包装并取 basicInfo/basic_info。
+func userPageBasicInfo(page map[string]any) map[string]any {
+	current := page
+	for range 4 {
+		if basic, ok := current["basicInfo"].(map[string]any); ok {
+			return basic
+		}
+		if basic, ok := current["basic_info"].(map[string]any); ok {
+			return basic
+		}
+		next := mapValue(current, "value", "_value", "_rawValue")
+		if next == nil {
+			return nil
+		}
+		current = next
+	}
+	return nil
+}
+
+func mapValue(values map[string]any, keys ...string) map[string]any {
+	for _, key := range keys {
+		if value, ok := values[key].(map[string]any); ok {
+			return value
+		}
+	}
+	return nil
+}
+
+func mapText(values map[string]any, keys ...string) string {
+	for _, key := range keys {
+		switch value := values[key].(type) {
+		case string:
+			if text := strings.TrimSpace(value); text != "" {
+				return text
+			}
+		case json.Number:
+			return value.String()
+		}
+	}
+	return ""
+}
+
+func matchingProfileRedID(profile map[string]any, expectedUserID string) string {
+	if profile == nil {
+		return ""
+	}
+	if expectedUserID != "" {
+		userID := mapText(profile, "userId", "user_id")
+		if userID != "" && userID != expectedUserID {
+			return ""
+		}
+	}
+	return mapText(profile, "redId", "red_id")
 }
 
 // firstDetail 按 JSON 对象顺序取 noteDetailMap 的第一条键值。
@@ -547,8 +657,10 @@ type rawImage struct {
 
 // rawVideo 对应 note.video。
 type rawVideo struct {
-	URL      string `json:"url"`
-	Consumer struct {
+	URL                 string `json:"url"`
+	OriginVideoKey      string `json:"originVideoKey"`
+	OriginVideoKeySnake string `json:"origin_video_key"`
+	Consumer            struct {
 		OriginVideoKey      string `json:"originVideoKey"`
 		OriginVideoKeySnake string `json:"origin_video_key"`
 	} `json:"consumer"`
@@ -569,6 +681,8 @@ type rawStream struct {
 	Height       int      `json:"height"`
 	Width        int      `json:"width"`
 	Weight       int      `json:"weight"`
+	StreamType   int      `json:"streamType"`
+	StreamDesc   string   `json:"streamDesc"`
 }
 
 // videoStreamOrder 是笔记级视频的编码优先级。小红书有两套流键名：
@@ -611,24 +725,36 @@ func qualityRank(s rawStream) int {
 	}
 }
 
-// bestStream 选画质最高的一档；优先分辨率，其次画质档位、码率与权重。
-// 没有可用直链的候选跳过。
+// likelyWatermarkedStream 判断已知会带水印的网页播放流类型。
+// 259/309 是小红书带水印的播放档；258/301 或 X264_MP4 通常无水印。
+func likelyWatermarkedStream(s rawStream) bool {
+	if s.StreamType == 258 || s.StreamType == 301 || strings.Contains(strings.ToUpper(s.StreamDesc), "X264_MP4") {
+		return false
+	}
+	return s.StreamType == 259 || s.StreamType == 309
+}
+
+// bestStream 选画质最高的一档；优先无已知水印流，其次分辨率、画质档位、
+// 码率与权重。没有可用直链的候选跳过。
 func bestStream(streams []rawStream) string {
 	best := ""
 	var bestHeight, bestWidth, bestRank, bestWeight int
 	var bestBitrate float64
+	bestWatermarked := true
 	for _, stream := range streams {
 		candidate := streamURL(stream)
 		if candidate == "" {
 			continue
 		}
 		rank := qualityRank(stream)
+		watermarked := likelyWatermarkedStream(stream)
 		better := best == "" ||
-			stream.Height > bestHeight ||
-			(stream.Height == bestHeight && stream.Width > bestWidth) ||
-			(stream.Height == bestHeight && stream.Width == bestWidth && rank > bestRank) ||
-			(stream.Height == bestHeight && stream.Width == bestWidth && rank == bestRank && stream.VideoBitrate > bestBitrate) ||
-			(stream.Height == bestHeight && stream.Width == bestWidth && rank == bestRank && stream.VideoBitrate == bestBitrate && stream.Weight > bestWeight)
+			(bestWatermarked && !watermarked) ||
+			(bestWatermarked == watermarked && stream.Height > bestHeight) ||
+			(bestWatermarked == watermarked && stream.Height == bestHeight && stream.Width > bestWidth) ||
+			(bestWatermarked == watermarked && stream.Height == bestHeight && stream.Width == bestWidth && rank > bestRank) ||
+			(bestWatermarked == watermarked && stream.Height == bestHeight && stream.Width == bestWidth && rank == bestRank && stream.VideoBitrate > bestBitrate) ||
+			(bestWatermarked == watermarked && stream.Height == bestHeight && stream.Width == bestWidth && rank == bestRank && stream.VideoBitrate == bestBitrate && stream.Weight > bestWeight)
 		if better {
 			best = candidate
 			bestHeight = stream.Height
@@ -636,6 +762,7 @@ func bestStream(streams []rawStream) string {
 			bestRank = rank
 			bestBitrate = stream.VideoBitrate
 			bestWeight = stream.Weight
+			bestWatermarked = watermarked
 		}
 	}
 	return best
@@ -682,6 +809,12 @@ func videoOriginURL(video rawVideo) string {
 	key := strings.TrimSpace(video.Consumer.OriginVideoKey)
 	if key == "" {
 		key = strings.TrimSpace(video.Consumer.OriginVideoKeySnake)
+	}
+	if key == "" {
+		key = strings.TrimSpace(video.OriginVideoKey)
+	}
+	if key == "" {
+		key = strings.TrimSpace(video.OriginVideoKeySnake)
 	}
 	if key == "" {
 		return ""

@@ -130,7 +130,7 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 					cursor = saved
 				}
 			}
-			if rec.AuthorHandleChecked {
+			if rec.AuthorHandleVersion >= history.AuthorHandleCacheVersion {
 				profileHandle = rec.AuthorHandle
 			}
 		}
@@ -272,6 +272,13 @@ func parseUserInfoHandle(body []byte) string {
 	return ""
 }
 
+func authorHandleVersion(handle string) int {
+	if handle == "" {
+		return 0
+	}
+	return history.AuthorHandleCacheVersion
+}
+
 func (d *Downloader) saveUserCursor(authorKey, secUID, authorHandle string, cursor int64, hasMore bool) {
 	if d.History == nil || authorKey == "" {
 		return
@@ -281,7 +288,7 @@ func (d *Downloader) saveUserCursor(authorKey, secUID, authorHandle string, curs
 		Site:                "douyin",
 		AuthorID:            secUID,
 		AuthorHandle:        authorHandle,
-		AuthorHandleChecked: authorHandle != "",
+		AuthorHandleVersion: authorHandleVersion(authorHandle),
 		Cursor:              strconv.FormatInt(cursor, 10),
 		HasMore:             hasMore,
 	})
