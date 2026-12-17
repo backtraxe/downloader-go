@@ -345,10 +345,12 @@ type mediaTask struct {
 	role   string
 }
 
-// buildNoteTasks 按 Python 版顺序构造下载任务：
-// 图片按 001.ext 编号，实况视频沿用图片序号，笔记级视频为 video.mp4。
+// buildNoteTasks 按作品顺序构造图文下载任务：
+// 图片按 001.ext 编号，实况视频沿用图片序号。
+// 抖音图文详情顶层的 video 字段是平台附带的音频/合成视频，不属于图文内容，
+// 不生成下载任务。
 func buildNoteTasks(aweme *Aweme, dir string) []mediaTask {
-	tasks := make([]mediaTask, 0, len(aweme.Images)+len(aweme.LivePairs)+1)
+	tasks := make([]mediaTask, 0, len(aweme.Images)+len(aweme.LivePairs))
 
 	liveByImage := make(map[string]string, len(aweme.LivePairs))
 	for _, pair := range aweme.LivePairs {
@@ -380,13 +382,6 @@ func buildNoteTasks(aweme *Aweme, dir string) []mediaTask {
 				role:   fmt.Sprintf("live:%03d", number),
 			})
 		}
-	}
-	if aweme.VideoURL != "" {
-		tasks = append(tasks, mediaTask{
-			url:    ensureHTTPS(aweme.VideoURL),
-			target: filepath.Join(dir, "video.mp4"),
-			role:   "video:001",
-		})
 	}
 	return tasks
 }

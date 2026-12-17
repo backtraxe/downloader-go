@@ -503,7 +503,7 @@ func TestDownloadNoteHistoryDedupesAcrossNames(t *testing.T) {
 	}
 }
 
-func TestDownloadNoteWritesLiveAndNoteVideo(t *testing.T) {
+func TestDownloadNoteWritesLivePhotosWithoutTopLevelVideo(t *testing.T) {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -540,12 +540,15 @@ func TestDownloadNoteWritesLiveAndNoteVideo(t *testing.T) {
 		t.Fatalf("status %s msg %s", res.Status, res.Message)
 	}
 	dir := filepath.Join(d.DataDir, "download", "douyin", "作者乙", "多图笔记_7666381907030529443")
-	for _, name := range []string{"001.png", "002.png", "003.png", "003.mp4", "video.mp4"} {
+	for _, name := range []string{"001.png", "002.png", "003.png", "003.mp4"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Fatalf("missing %s: %v", name, err)
 		}
 	}
-	if len(res.Posts[0].Files) != 5 {
+	if _, err := os.Stat(filepath.Join(dir, "video.mp4")); !os.IsNotExist(err) {
+		t.Fatalf("top-level video/audio must not be downloaded: %v", err)
+	}
+	if len(res.Posts[0].Files) != 4 {
 		t.Fatalf("files: %+v", res.Posts[0].Files)
 	}
 }
@@ -597,13 +600,16 @@ func TestDownloadNoteLiveVideoNotSatisfiedByImage(t *testing.T) {
 	if res.Status != result.Downloaded {
 		t.Fatalf("status %s msg %s", res.Status, res.Message)
 	}
-	for _, name := range []string{"001.png", "002.png", "003.mp4", "video.mp4"} {
+	for _, name := range []string{"001.png", "002.png", "003.mp4"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Fatalf("missing %s: %v", name, err)
 		}
 	}
-	// 已存在的 003.png 跳过，其余四项新写入。
-	if len(res.Posts[0].Files) != 4 {
+	if _, err := os.Stat(filepath.Join(dir, "video.mp4")); !os.IsNotExist(err) {
+		t.Fatalf("top-level video/audio must not be downloaded: %v", err)
+	}
+	// 已存在的 003.png 跳过，其余三项新写入。
+	if len(res.Posts[0].Files) != 3 {
 		t.Fatalf("files: %+v", res.Posts[0].Files)
 	}
 }
