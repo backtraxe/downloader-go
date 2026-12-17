@@ -547,7 +547,11 @@ type rawImage struct {
 
 // rawVideo 对应 note.video。
 type rawVideo struct {
-	URL   string `json:"url"`
+	URL      string `json:"url"`
+	Consumer struct {
+		OriginVideoKey      string `json:"originVideoKey"`
+		OriginVideoKeySnake string `json:"origin_video_key"`
+	} `json:"consumer"`
 	Media struct {
 		// Stream 的键随笔记编码变化：h264/h265/av1 都可能出现，新笔记
 		// 常常不再提供 h264。只用 map 解码，具体优先级见 videoStreamOrder。
@@ -562,6 +566,9 @@ type rawStream struct {
 	URL          string   `json:"url"`
 	QualityType  string   `json:"qualityType"`
 	VideoBitrate float64  `json:"videoBitrate"`
+	Height       int      `json:"height"`
+	Width        int      `json:"width"`
+	Weight       int      `json:"weight"`
 }
 
 // videoStreamOrder 是笔记级视频的编码优先级。小红书有两套流键名：
@@ -591,34 +598,44 @@ func streamURL(stream rawStream) string {
 }
 
 // qualityRank 把 qualityType 映射为可比较的画质档位（LD < SD < HD）。
-func qualityRank(s rawStream) (int, float64) {
+func qualityRank(s rawStream) int {
 	switch strings.ToUpper(s.QualityType) {
 	case "LD":
-		return 1, s.VideoBitrate
+		return 1
 	case "SD":
-		return 2, s.VideoBitrate
+		return 2
 	case "HD":
-		return 3, s.VideoBitrate
+		return 3
 	default:
-		return 0, s.VideoBitrate
+		return 0
 	}
 }
 
-// bestStream 选画质最高的一档；没有可用直链的候选跳过。
+// bestStream 选画质最高的一档；优先分辨率，其次画质档位、码率与权重。
+// 没有可用直链的候选跳过。
 func bestStream(streams []rawStream) string {
 	best := ""
-	var bestRank int
+	var bestHeight, bestWidth, bestRank, bestWeight int
 	var bestBitrate float64
 	for _, stream := range streams {
 		candidate := streamURL(stream)
 		if candidate == "" {
 			continue
 		}
-		rank, bitrate := qualityRank(stream)
-		if best == "" || rank > bestRank || (rank == bestRank && bitrate > bestBitrate) {
+		rank := qualityRank(stream)
+		better := best == "" ||
+			stream.Height > bestHeight ||
+			(stream.Height == bestHeight && stream.Width > bestWidth) ||
+			(stream.Height == bestHeight && stream.Width == bestWidth && rank > bestRank) ||
+			(stream.Height == bestHeight && stream.Width == bestWidth && rank == bestRank && stream.VideoBitrate > bestBitrate) ||
+			(stream.Height == bestHeight && stream.Width == bestWidth && rank == bestRank && stream.VideoBitrate == bestBitrate && stream.Weight > bestWeight)
+		if better {
 			best = candidate
+			bestHeight = stream.Height
+			bestWidth = stream.Width
 			bestRank = rank
-			bestBitrate = bitrate
+			bestBitrate = stream.VideoBitrate
+			bestWeight = stream.Weight
 		}
 	}
 	return best
@@ -660,8 +677,24 @@ func livePhotoURL(img rawImage) string {
 	return ""
 }
 
-// videoURL 按 h264 → h265 → av1 选最高画质；都为空时回退顶层 url。
-// 同时返回页面实际提供的流键，供“有视频但没直链”时输出可定位的日志。
+// videoOriginURL 从 video.consumer.originVideoKey 构造无水印原始视频直链。
+func videoOriginURL(video rawVideo) string {
+	key := strings.TrimSpace(video.Consumer.OriginVideoKey)
+	if key == "" {
+		key = strings.TrimSpace(video.Consumer.OriginVideoKeySnake)
+	}
+	if key == "" {
+		return ""
+	}
+	if strings.HasPrefix(key, "http://") || strings.HasPrefix(key, "https://") {
+		return key
+	}
+	return "https://sns-video-bd.xhscdn.com/" + strings.TrimPrefix(key, "/")
+}
+
+// videoURL 优先取 originVideoKey 对应的无水印原画；缺失时按编码优先级回退
+// 最高画质流，最后回退顶层 url。同时返回页面实际提供的流键，供“有视频但
+// 没直链”时输出可定位的日志。
 func videoURL(video rawVideo) (string, []string) {
 	keys := make([]string, 0, len(video.Media.Stream))
 	byLower := make(map[string][]rawStream, len(video.Media.Stream))
@@ -670,6 +703,9 @@ func videoURL(video rawVideo) (string, []string) {
 		byLower[strings.ToLower(key)] = streams
 	}
 	sort.Strings(keys)
+	if origin := videoOriginURL(video); origin != "" {
+		return origin, keys
+	}
 	for _, key := range videoStreamOrder {
 		if candidate := bestStream(byLower[key]); candidate != "" {
 			return candidate, keys

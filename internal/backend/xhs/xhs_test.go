@@ -199,6 +199,38 @@ func TestParseInitialStateLiveAndVideo(t *testing.T) {
 	}
 }
 
+func TestParseInitialStatePrefersOriginVideoKey(t *testing.T) {
+	html := `<script>window.__INITIAL_STATE__ = {"note":{"noteDetailMap":{"v1":{"note":{` +
+		`"noteId":"v1","imageList":[{"urlDefault":"https://x/cover.jpg"}],` +
+		`"video":{"consumer":{"originVideoKey":"pre_post/abc.mp4"},` +
+		`"media":{"stream":{"h264":[{"masterUrl":"https://x/low.mp4","qualityType":"HD"}]}}}` +
+		`}}}}}</script>`
+
+	note, err := ParseInitialState(html)
+	if err != nil {
+		t.Fatalf("ParseInitialState: %v", err)
+	}
+	if note.VideoURL != "https://sns-video-bd.xhscdn.com/pre_post/abc.mp4" {
+		t.Fatalf("video=%q want originVideoKey URL", note.VideoURL)
+	}
+}
+
+func TestParseInitialStateSelectsHighestResolutionStream(t *testing.T) {
+	html := `<script>window.__INITIAL_STATE__ = {"note":{"noteDetailMap":{"v1":{"note":{` +
+		`"noteId":"v1","video":{"media":{"stream":{"h264":[` +
+		`{"masterUrl":"https://x/v_720.mp4","qualityType":"HD","height":720,"width":1280,"videoBitrate":500},` +
+		`{"masterUrl":"https://x/v_1080.mp4","qualityType":"HD","height":1080,"width":1920,"videoBitrate":300}]}}}` +
+		`}}}}}</script>`
+
+	note, err := ParseInitialState(html)
+	if err != nil {
+		t.Fatalf("ParseInitialState: %v", err)
+	}
+	if note.VideoURL != "https://x/v_1080.mp4" {
+		t.Fatalf("video=%q want 1080p stream", note.VideoURL)
+	}
+}
+
 // TestParseInitialStateVideoFallbacks 覆盖新笔记只给 h265/av1，以及
 // h264 档只有 backupUrls 的情况：都必须能取到视频直链。
 func TestParseInitialStateVideoFallbacks(t *testing.T) {
