@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/backtraxe/downloader-go/internal/fsutil"
+	"github.com/backtraxe/downloader-go/internal/history"
 	"github.com/backtraxe/downloader-go/internal/result"
 	"github.com/backtraxe/downloader-go/internal/sites"
 )
@@ -33,11 +35,13 @@ type Downloader struct {
 	Bin     string
 	DataDir string
 	Run     Runner
+	// History 用于 Bilibili 按 BV 号记录作品；nil 时退回 yt-dlp 文件 mtime 去重。
+	History *history.Store
 }
 
 // New 返回使用 PATH 中 yt-dlp 的生产实例。
 func New(dataDir string) *Downloader {
-	d := &Downloader{Bin: "yt-dlp", DataDir: dataDir}
+	d := &Downloader{Bin: "yt-dlp", DataDir: dataDir, History: history.Open(dataDir)}
 	d.Run = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
 		var stdout, stderr bytes.Buffer
 		cmd := exec.CommandContext(ctx, d.Bin, args...)
@@ -54,10 +58,12 @@ func New(dataDir string) *Downloader {
 // Formats 用于区分普通视频与 Instagram 图文帖：图文帖没有视频格式，原图
 // 只出现在 Thumbnails（图集则在每个 Entries 元素里）。
 type probeInfo struct {
+	ID         string            `json:"id"`
 	Title      string            `json:"title"`
 	Uploader   string            `json:"uploader"`
 	UploaderID string            `json:"uploader_id"`
 	Channel    string            `json:"channel"`
+	ChannelID  string            `json:"channel_id"`
 	Ext        string            `json:"ext"`
 	Formats    []json.RawMessage `json:"formats"`
 	Thumbnails []json.RawMessage `json:"thumbnails"`
@@ -84,6 +90,67 @@ func (p probeInfo) author() string {
 		}
 	}
 	return ""
+}
+
+// authorHandle 返回用于 caption 标签的平台号：
+// Bilibili 用 UP 主 UID，YouTube 用频道 ID（缺失时回退 uploader handle）。
+func (p probeInfo) authorHandle(site string) string {
+	switch site {
+	case "bilibili":
+		for _, candidate := range []string{p.UploaderID, p.ChannelID} {
+			if id := normalizeBilibiliUID(candidate); id != "" {
+				return id
+			}
+		}
+	case "youtube":
+		if id := strings.TrimSpace(p.ChannelID); id != "" {
+			return id
+		}
+		if handle := strings.TrimSpace(p.UploaderID); handle != "" {
+			return strings.TrimPrefix(handle, "@")
+		}
+	}
+	if site == "bilibili" || site == "youtube" {
+		for _, entry := range p.Entries {
+			if id := entry.authorHandle(site); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+func normalizeBilibiliUID(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return ""
+	}
+	if strings.Contains(value, "://") || strings.Contains(value, "/") {
+		trimmed := strings.TrimRight(value, "/")
+		if index := strings.LastIndex(trimmed, "/"); index >= 0 {
+			value = trimmed[index+1:]
+		}
+	}
+	return strings.TrimSpace(value)
+}
+
+func isHistorySite(site string) bool {
+	return site == "bilibili" || site == "youtube"
+}
+
+// authorID 返回历史记录与 Post 使用的稳定平台作者 ID。
+func (p probeInfo) authorID(site string) string {
+	switch site {
+	case "bilibili":
+		return normalizeBilibiliUID(p.UploaderID)
+	case "youtube":
+		if id := strings.TrimSpace(p.ChannelID); id != "" {
+			return id
+		}
+		return strings.TrimPrefix(strings.TrimSpace(p.UploaderID), "@")
+	default:
+		return ""
+	}
 }
 
 // hasVideoFormats 递归判断探测结果是否含可下载的视频格式。
@@ -159,12 +226,21 @@ func (d *Downloader) Download(ctx context.Context, rawURL string, force bool) re
 	if title == "" {
 		title = "untitled"
 	}
+	if isHistorySite(site) {
+		if skipped, ok := d.historyExisting(site, info, author, title, force); ok {
+			return skipped
+		}
+	}
 
 	parts := []string{d.DataDir, "download", site}
 	if author != "" {
 		parts = append(parts, author)
 	}
-	parts = append(parts, "%(title).200B.%(ext)s")
+	fileTemplate := "%(title).200B.%(ext)s"
+	if isHistorySite(site) {
+		fileTemplate = "%(title).200B_%(id)s.%(ext)s"
+	}
+	parts = append(parts, fileTemplate)
 	outtmpl := filepath.Join(parts...)
 
 	args := []string{
@@ -199,7 +275,9 @@ func (d *Downloader) Download(ctx context.Context, rawURL string, force bool) re
 		return result.Result{Status: result.Failed, Message: "下载失败: " + msg}
 	}
 
-	return buildResult(site, author, title, files, start, force)
+	res := buildResult(site, author, info.authorHandle(site), title, files, start, force)
+	d.finishHistory(ctx, site, info, author, title, &res, files)
+	return res
 }
 
 // downloadImages 用 yt-dlp 的缩略图通道下载 Instagram 图文帖。
@@ -254,23 +332,107 @@ func (d *Downloader) downloadImages(ctx context.Context, rawURL, site string, in
 		return result.Result{Status: result.Failed, Message: "下载失败: " + msg}
 	}
 
-	return buildResult(site, author, title, files, start, force)
+	return buildResult(site, author, info.authorHandle(site), title, files, start, force)
+}
+
+// historyExisting 按站点作品 ID（Bilibili 为 BV 号、YouTube 为视频 ID）
+// 命中完整历史时直接返回 skipped。
+func (d *Downloader) historyExisting(site string, info probeInfo, author, title string, force bool) (result.Result, bool) {
+	if force || d.History == nil || strings.TrimSpace(info.ID) == "" {
+		return result.Result{}, false
+	}
+	workKey := history.WorkKey(site, info.authorID(site), info.ID)
+	if workKey == "" {
+		return result.Result{}, false
+	}
+	rec, ok, err := d.History.ExistingWork(workKey)
+	if err != nil || !ok {
+		return result.Result{}, false
+	}
+	if rec.Title != "" {
+		title = rec.Title
+	}
+	if rec.Author != "" {
+		author = rec.Author
+	}
+	return result.Result{
+		Status:  result.Skipped,
+		Message: "已下载过: " + title,
+		Posts: []result.Post{{
+			Site:         site,
+			WorkID:       info.ID,
+			AuthorID:     info.authorID(site),
+			Author:       author,
+			AuthorHandle: info.authorHandle(site),
+			Title:        title,
+			Status:       result.Skipped,
+		}},
+	}, true
+}
+
+// finishHistory 为 Bilibili / YouTube 补充作品 ID 元数据并写入历史去重记录。
+func (d *Downloader) finishHistory(ctx context.Context, site string, info probeInfo, author, title string, res *result.Result, files []string) {
+	if !isHistorySite(site) {
+		return
+	}
+	workID := strings.TrimSpace(info.ID)
+	if workID == "" {
+		return
+	}
+	for index := range res.Posts {
+		res.Posts[index].WorkID = workID
+		res.Posts[index].AuthorID = info.authorID(site)
+	}
+	if d.History == nil || (res.Status != result.Downloaded && res.Status != result.Skipped) {
+		return
+	}
+	workKey := history.WorkKey(site, info.authorID(site), workID)
+	if workKey == "" {
+		return
+	}
+	now := time.Now().UTC()
+	err := d.History.Update(workKey, func(rec *history.WorkRecord) {
+		rec.Site = site
+		rec.WorkID = workID
+		rec.AuthorID = info.authorID(site)
+		rec.Author = author
+		rec.Title = title
+		if rec.Files == nil {
+			rec.Files = make(map[string]history.FileRecord)
+		}
+		for index, path := range files {
+			role := fmt.Sprintf("file:%03d", index+1)
+			if record, recordErr := d.History.NewFileRecord(role, path); recordErr == nil {
+				rec.Files[role] = record
+			}
+		}
+		rec.LastStatus = string(res.Status)
+		rec.LastError = ""
+		rec.Attempts++
+		rec.LastAttemptAt = now
+		rec.LastSuccessAt = now
+		rec.Complete = true
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "记录视频下载历史失败", "work", workKey, "error", err)
+	}
 }
 
 // buildResult 判定本次是否真的写入文件，并组装统一的 Result/Post。
 //
 // 全部产物都早于下载开始时刻时视为此前已下载（yt-dlp 会打印旧路径），
 // 返回 Skipped 且不填 Files。
-func buildResult(site, author, title string, files []string, start time.Time, force bool) result.Result {
+func buildResult(site, author, authorHandle, title string, files []string, start time.Time, force bool) result.Result {
 	if !force && filesPredate(files, start) {
 		return result.Result{
 			Status:  result.Skipped,
 			Message: "已下载过: " + title,
 			Posts: []result.Post{{
-				Site:   site,
-				Author: author,
-				Title:  title,
-				Status: result.Skipped,
+				Site:         site,
+				Author:       author,
+				AuthorHandle: authorHandle,
+				Title:        title,
+				Status:       result.Skipped,
 			}},
 		}
 	}
@@ -279,11 +441,12 @@ func buildResult(site, author, title string, files []string, start time.Time, fo
 		Status:  result.Downloaded,
 		Message: "已下载: " + title,
 		Posts: []result.Post{{
-			Site:   site,
-			Author: author,
-			Title:  title,
-			Status: result.Downloaded,
-			Files:  files,
+			Site:         site,
+			Author:       author,
+			AuthorHandle: authorHandle,
+			Title:        title,
+			Status:       result.Downloaded,
+			Files:        files,
 		}},
 	}
 }

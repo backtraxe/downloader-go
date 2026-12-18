@@ -142,9 +142,9 @@ gh release view v0.1.1 --json tagName,isDraft,isPrerelease,assets
   目录。`--data-dir` 只接受写在子命令之前。
 - **输出布局**：`download/<site>[/<author>]/<标题>_<ID>/` 或
   `download/<site>[/<author>]/<标题>.<ext>`。
-- **历史去重**：抖音/小红书按“站点 + 作品 ID”记录到 `history.json`，作者 ID
-  单独留档；文件按角色关联，改名不重下，历史文件仍存在即跳过，只有缺失
-  才重下，大小只留档、不作为重下依据。
+- **历史去重**：抖音/小红书/Bilibili/YouTube 按“站点 + 作品 ID（Bilibili 为
+  BV 号）”记录到 `history.json`，作者 ID 单独留档；文件按角色关联，改名
+  不重下，历史文件仍存在即跳过，只有缺失才重下，大小只留档、不作为重下依据。
 - **用户批量下载**：抖音/小红书主页链接直接接入 run/bot；默认每次处理
   50 个未跳过作品，按平台顺序（通常新到旧）分页，保存续传游标，并限速。
 - **Telegram 限制**：文件 ≤50MB、照片 ≤10MB、相册每组 ≤10 项且按相册请求

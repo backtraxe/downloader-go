@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/backtraxe/downloader-go/internal/history"
 )
 
 func TestDownloadProbesThenDownloads(t *testing.T) {
@@ -125,7 +127,7 @@ func TestAuthorSegmentOmittedWhenBlank(t *testing.T) {
 	}
 	args := (*calls)[1]
 	outtmpl := args[indexOf(args, "-o")+1]
-	want := filepath.Join(dir, "download", "youtube", "%(title).200B.%(ext)s")
+	want := filepath.Join(dir, "download", "youtube", "%(title).200B_%(id)s.%(ext)s")
 	if outtmpl != want {
 		t.Fatalf("outtmpl=%q want %q", outtmpl, want)
 	}
@@ -144,7 +146,7 @@ func TestAuthorIsSanitizedAndForceAddsOverwrites(t *testing.T) {
 	}
 	args := (*calls)[1]
 	outtmpl := args[indexOf(args, "-o")+1]
-	want := filepath.Join(dir, "download", "youtube", "ab", "%(title).200B.%(ext)s")
+	want := filepath.Join(dir, "download", "youtube", "ab", "%(title).200B_%(id)s.%(ext)s")
 	if outtmpl != want {
 		t.Fatalf("outtmpl=%q want %q", outtmpl, want)
 	}
@@ -441,4 +443,179 @@ func indexOf(args []string, want string) int {
 		}
 	}
 	return -1
+}
+
+func TestBilibiliPostIncludesUID(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "download", "bilibili", "UP主", "标题_BV1xx411c7mD.mp4")
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, []byte("v"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := `{"id":"BV1xx411c7mD","title":"标题","uploader":"UP主","uploader_id":"123456","ext":"mp4"}`
+	d, calls := newTestDownloader(t, dir, probe, out+"\n")
+	res := d.Download(context.Background(), "https://www.bilibili.com/video/BV1xx411c7mD", false)
+	if res.Status != "downloaded" || len(res.Posts) != 1 {
+		t.Fatalf("%+v", res)
+	}
+	if res.Posts[0].AuthorHandle != "123456" || res.Posts[0].WorkID != "BV1xx411c7mD" {
+		t.Fatalf("post=%+v", res.Posts[0])
+	}
+	outtmpl := (*calls)[1][indexOf((*calls)[1], "-o")+1]
+	if !strings.Contains(outtmpl, "%(id)s") {
+		t.Fatalf("bilibili outtmpl must include video id: %q", outtmpl)
+	}
+}
+
+func TestBilibiliHistoryDedupeAndForce(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "download", "bilibili", "UP主", "标题_BV1xx411c7mD.mp4")
+	probe := `{"id":"BV1xx411c7mD","title":"标题","uploader":"UP主","uploader_id":"123456","ext":"mp4"}`
+	var calls [][]string
+	downloadRuns := 0
+	run := func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+		calls = append(calls, args)
+		if contains(args, "-J") {
+			return []byte(probe), nil, nil
+		}
+		downloadRuns++
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return nil, nil, err
+		}
+		if err := os.WriteFile(out, []byte("v"), 0o600); err != nil {
+			return nil, nil, err
+		}
+		return []byte(out + "\n"), nil, nil
+	}
+	d := &Downloader{DataDir: dir, Bin: "yt-dlp", Run: run, History: history.Open(dir)}
+	url := "https://www.bilibili.com/video/BV1xx411c7mD"
+
+	first := d.Download(context.Background(), url, false)
+	if first.Status != "downloaded" || len(first.Posts) != 1 || len(first.Posts[0].Files) != 1 {
+		t.Fatalf("first=%+v", first)
+	}
+	if downloadRuns != 1 {
+		t.Fatalf("download runs=%d want 1", downloadRuns)
+	}
+	rec, found, err := d.History.Get(history.WorkKey("bilibili", "", "BV1xx411c7mD"))
+	if err != nil || !found || !rec.Complete || len(rec.Files) != 1 {
+		t.Fatalf("history=%+v found=%v err=%v", rec, found, err)
+	}
+
+	second := d.Download(context.Background(), url, false)
+	if second.Status != "skipped" || len(second.Posts) != 1 || len(second.Posts[0].Files) != 0 {
+		t.Fatalf("second=%+v", second)
+	}
+	if second.Posts[0].WorkID != "BV1xx411c7mD" || second.Posts[0].AuthorHandle != "123456" {
+		t.Fatalf("second post=%+v", second.Posts[0])
+	}
+	if downloadRuns != 1 {
+		t.Fatalf("history hit should not run yt-dlp download: runs=%d", downloadRuns)
+	}
+
+	if err := os.Remove(out); err != nil {
+		t.Fatal(err)
+	}
+	third := d.Download(context.Background(), url, false)
+	if third.Status != "downloaded" || downloadRuns != 2 {
+		t.Fatalf("missing file should redownload: %+v runs=%d", third, downloadRuns)
+	}
+
+	fourth := d.Download(context.Background(), url, true)
+	if fourth.Status != "downloaded" || downloadRuns != 3 {
+		t.Fatalf("force should redownload: %+v runs=%d", fourth, downloadRuns)
+	}
+	if !contains(calls[len(calls)-1], "--force-overwrites") {
+		t.Fatalf("force args missing --force-overwrites: %v", calls[len(calls)-1])
+	}
+}
+
+func TestYouTubePostIncludesChannelID(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "download", "youtube", "u", "t_videoid123.mp4")
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, []byte("v"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := `{"id":"videoid123","title":"t","uploader":"u","uploader_id":"@handle","channel_id":"UCchannel123","ext":"mp4"}`
+	d, calls := newTestDownloader(t, dir, probe, out+"\n")
+	res := d.Download(context.Background(), "https://youtu.be/videoid123", false)
+	if res.Status != "downloaded" || len(res.Posts) != 1 {
+		t.Fatalf("%+v", res)
+	}
+	if res.Posts[0].AuthorHandle != "UCchannel123" || res.Posts[0].WorkID != "videoid123" {
+		t.Fatalf("post=%+v", res.Posts[0])
+	}
+	outtmpl := (*calls)[1][indexOf((*calls)[1], "-o")+1]
+	if !strings.Contains(outtmpl, "%(id)s") {
+		t.Fatalf("youtube outtmpl must include video id: %q", outtmpl)
+	}
+}
+
+func TestYouTubeFallsBackToUploaderHandle(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "download", "youtube", "u", "t_videoid123.mp4")
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, []byte("v"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := `{"id":"videoid123","title":"t","uploader":"u","uploader_id":"@handle","ext":"mp4"}`
+	d, _ := newTestDownloader(t, dir, probe, out+"\n")
+	res := d.Download(context.Background(), "https://youtu.be/videoid123", false)
+	if res.Status != "downloaded" || len(res.Posts) != 1 {
+		t.Fatalf("%+v", res)
+	}
+	if res.Posts[0].AuthorHandle != "handle" {
+		t.Fatalf("author handle=%q want handle", res.Posts[0].AuthorHandle)
+	}
+}
+
+func TestYouTubeHistoryDedupe(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "download", "youtube", "u", "t_videoid123.mp4")
+	probe := `{"id":"videoid123","title":"t","uploader":"u","channel_id":"UCchannel123","ext":"mp4"}`
+	downloadRuns := 0
+	run := func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+		if contains(args, "-J") {
+			return []byte(probe), nil, nil
+		}
+		downloadRuns++
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return nil, nil, err
+		}
+		if err := os.WriteFile(out, []byte("v"), 0o600); err != nil {
+			return nil, nil, err
+		}
+		return []byte(out + "\n"), nil, nil
+	}
+	d := &Downloader{DataDir: dir, Bin: "yt-dlp", Run: run, History: history.Open(dir)}
+	url := "https://youtu.be/videoid123"
+
+	first := d.Download(context.Background(), url, false)
+	if first.Status != "downloaded" || len(first.Posts) != 1 || first.Posts[0].WorkID != "videoid123" {
+		t.Fatalf("first=%+v", first)
+	}
+	if first.Posts[0].AuthorHandle != "UCchannel123" {
+		t.Fatalf("author handle=%q", first.Posts[0].AuthorHandle)
+	}
+	rec, found, err := d.History.Get(history.WorkKey("youtube", "", "videoid123"))
+	if err != nil || !found || !rec.Complete || rec.AuthorID != "UCchannel123" {
+		t.Fatalf("history=%+v found=%v err=%v", rec, found, err)
+	}
+	second := d.Download(context.Background(), url, false)
+	if second.Status != "skipped" || downloadRuns != 1 {
+		t.Fatalf("second=%+v downloadRuns=%d", second, downloadRuns)
+	}
+	if len(second.Posts) != 1 || second.Posts[0].AuthorHandle != "UCchannel123" || len(second.Posts[0].Files) != 0 {
+		t.Fatalf("second post=%+v", second.Posts)
+	}
 }
