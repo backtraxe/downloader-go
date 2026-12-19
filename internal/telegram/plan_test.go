@@ -44,7 +44,7 @@ func TestMakeTagEncodesEmojiOnly(t *testing.T) {
 		"a😀b":   "#aemoji_1f600_b",
 		"👩‍💻":   "#emoji_1f469_200d_1f4bb",
 		"🧑🏽‍🚀":  "#emoji_1f9d1_1f3fd_200d_1f680",
-		"1️⃣":   "#1emoji_fe0f_20e3",
+		"1️⃣":   "#author_1emoji_fe0f_20e3",
 		"🇨🇳":    "#emoji_1f1e8_1f1f3",
 		"a/b 😀": "#a_b_emoji_1f600",
 	}
@@ -76,7 +76,8 @@ func TestMakeTagPrefixesNumericAuthors(t *testing.T) {
 		"170":    "#author_170",
 		"0":      "#author_0",
 		"１２３":    "#author_１２３",
-		"170abc": "#170abc",
+		"170abc": "#author_170abc",
+		"1abc_2": "#author_1abc_2",
 		"小明170":  "#小明170",
 	}
 	for input, want := range cases {
@@ -90,10 +91,12 @@ func TestBuildCaptionIncludesAuthorHandle(t *testing.T) {
 	cases := []struct {
 		site, author, handle, title, want string
 	}{
-		{"xiaohongshu", "作者", "9501abc", "标题", "#作者 #9501abc #xiaohongshu\n标题"},
+		{"xiaohongshu", "作者", "9501abc", "标题", "#作者 #id_9501abc #xiaohongshu\n标题"},
 		{"douyin", "作者", "photo_x", "标题", "#作者 #photo_x #douyin\n标题"},
-		// 纯数字平台号使用 id_ 前缀，与作者的 author_ 前缀区分；重复标签去重。
+		// 数字开头的平台号使用 id_ 前缀，与作者的 author_ 前缀区分；重复标签去重。
 		{"douyin", "作者", "123456", "标题", "#作者 #id_123456 #douyin\n标题"},
+		{"douyin", "作者", "123abc", "标题", "#作者 #id_123abc #douyin\n标题"},
+		{"xiaohongshu", "170abc", "", "标题", "#author_170abc #xiaohongshu\n标题"},
 		{"douyin", "170", "123456", "标题", "#author_170 #id_123456 #douyin\n作者：170\n标题"},
 		{"douyin", "作者", "作者", "标题", "#作者 #douyin\n标题"},
 		{"douyin", "", "", "标题", "#douyin\n标题"},

@@ -58,15 +58,16 @@ func Classify(path string) FileKind {
 
 // MakeTag 把文本转换成 Telegram 话题标签。
 //
-// 普通文字、数字与下划线保留；其他普通标点折叠为一个下划线。emoji 部分
-// 转为 emoji_<码点>，组合表情的每个码点也参与编码，避免把原始表情直接
-// 当作可搜索标签。结果为空时返回空串，调用方据此省略该标签。
+// 普通文字、数字与下划线保留；其他普通标点折叠为一个下划线。数字开头的
+// 作者标签加 author_ 前缀，避免被 Telegram 当成无效纯数字/数字开头标签。
+// emoji 部分转为 emoji_<码点>，组合表情的每个码点也参与编码，避免把原始
+// 表情直接当作可搜索标签。结果为空时返回空串，调用方据此省略该标签。
 func MakeTag(text string) string {
 	return makeTag(text, "author_")
 }
 
 // MakeHandleTag 把平台号（小红书号/抖音号）转换成 Telegram 话题标签；
-// 纯数字平台号使用 id_ 前缀，与作者标签的 author_ 前缀区分。
+// 数字开头的平台号使用 id_ 前缀，与作者标签的 author_ 前缀区分。
 func MakeHandleTag(text string) string {
 	return makeTag(text, "id_")
 }
@@ -109,7 +110,7 @@ func makeTag(text, numericPrefix string) string {
 	if tag == "" {
 		return ""
 	}
-	if allDigits(tag) {
+	if startsWithDigit(tag) {
 		tag = numericPrefix + tag
 	}
 	return "#" + tag
@@ -126,6 +127,17 @@ func allDigits(text string) bool {
 		}
 	}
 	return true
+}
+
+// startsWithDigit 判断文本首个字符是否为 Unicode 数字。
+func startsWithDigit(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		return unicode.IsDigit(r)
+	}
+	return false
 }
 
 // isTagRune 判断 r 是否为标签中的普通文本字符。

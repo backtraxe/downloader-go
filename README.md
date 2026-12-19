@@ -85,8 +85,8 @@ dl-go history forget-author <site> <author-id>
 
 向 bot 直接发送链接或带链接的分享文案即可下载；一条消息内的多个链接依次处理。
 小红书与抖音的 caption 标签行会额外带上作者的小红书号或抖音号，Bilibili
-视频会带上作者 UID，YouTube 会带上频道 ID（如 `#作者 #9501abc #xiaohongshu`）；
-纯数字作者名使用 `author_` 前缀，纯数字平台号使用 `id_` 前缀（如 `#id_123456`）。
+视频会带上作者 UID，YouTube 会带上频道 ID（如 `#作者 #id_9501abc #xiaohongshu`）；
+数字开头的作者名使用 `author_` 前缀，数字开头的平台号使用 `id_` 前缀（如 `#id_123456`）。
 正文（非标题）中的 `#` 在 caption 中显示为 `$`（如 `真开心啊！#圣诞节`
 显示为 `真开心啊！$圣诞节`），避免生成额外话题标签；标题、目录名与历史记录
 保持原文不变。
