@@ -540,3 +540,42 @@ func TestDownloadUserStopsWhenLoginRequired(t *testing.T) {
 		t.Fatalf("login failure must stop further requests: hits=%d", apiHits.Load())
 	}
 }
+
+func TestDownloadUserStopsOnCaptchaRedirect(t *testing.T) {
+	oldAPI, oldNote := xhsUserAPIBase, xhsUserNoteBase
+	t.Cleanup(func() {
+		xhsUserAPIBase, xhsUserNoteBase = oldAPI, oldNote
+	})
+
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/user/profile/author1", func(w http.ResponseWriter, r *http.Request) {
+		state := map[string]any{"profile": map[string]any{"userInfo": map[string]any{
+			"nickname": "作者",
+			"redId":    "277410541",
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/api/sns/web/v1/user_posted", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/website-login/captcha?verifyUuid=u1&verifyBiz=461", http.StatusFound)
+	})
+	mux.HandleFunc("/website-login/captcha", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, "<html>captcha</html>")
+	})
+	srv = newTLSServer(t, mux)
+	defer srv.Close()
+	xhsUserAPIBase = srv.URL
+	xhsUserNoteBase = srv.URL
+
+	d := newTestDownloader(t)
+	res := d.DownloadUser(context.Background(), "https://www.xiaohongshu.com/user/profile/author1", "a1=abc; web_session=x", false)
+	if res.Status != result.Failed || !strings.Contains(res.Message, "冷却中") ||
+		!strings.Contains(res.Message, "website-login/captcha") {
+		t.Fatalf("res=%+v", res)
+	}
+	if msg, blocked := d.riskBlocked(); !blocked || !strings.Contains(msg, "验证页面") {
+		t.Fatalf("blocked=%v msg=%q", blocked, msg)
+	}
+}

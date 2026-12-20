@@ -136,16 +136,21 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 		if page > 0 && !d.waitUserAPI(ctx) {
 			break
 		}
-		pageData, err := d.fetchUserPosted(ctx, userID, cursor, cookie, profileToken, rawURL)
+		referer := xhsProfilePageURL(xhsUserNoteBase, userID, profileToken)
+		pageData, err := d.fetchUserPosted(ctx, userID, cursor, cookie, profileToken, referer)
 		if err != nil {
 			if errors.Is(err, errRiskControl) {
+				message := "触发小红书风控，已暂停请求，请稍后重试或刷新 Cookie"
+				if msg, blocked := d.riskBlocked(); blocked {
+					message = msg
+				}
 				if len(posts) == 0 {
-					return failed("触发小红书风控，已暂停请求，请稍后重试或刷新 Cookie")
+					return failed(message)
 				}
 				counts.Failed++
 				res := result.FromCounts(counts)
 				res.Posts = posts
-				res.Message = "触发小红书风控，已暂停请求，请稍后重试或刷新 Cookie"
+				res.Message = message
 				return res
 			}
 			if errors.Is(err, errLoginRequired) {
@@ -446,16 +451,26 @@ func (d *Downloader) fetchUserPosted(ctx context.Context, userID, cursor, cookie
 	}
 	defer resp.Close()
 	if isRiskStatus(resp.StatusCode) {
-		d.noteRisk(fmt.Sprintf("HTTP %d", resp.StatusCode), retryAfter(resp.Header), riskVerifyURL(resp.StatusCode, resp.Header))
+		verifyURL := riskVerifyURL(resp.StatusCode, resp.Header)
+		if verifyURL == "" && resp.URL != nil {
+			verifyURL = verifyLinkFromURL(resp.URL.String())
+		}
+		d.noteRisk(fmt.Sprintf("HTTP %d", resp.StatusCode), retryAfter(resp.Header), verifyURL)
 		return nil, errRiskControl
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		d.noteRisk("登录态失效", 0, "")
 		return nil, errLoginRequired
 	}
-	if resp.URL != nil && isLoginPageURL(resp.URL.String()) {
-		d.noteRisk("登录态失效", 0, "")
-		return nil, errLoginRequired
+	if resp.URL != nil {
+		if verifyURL := verifyLinkFromURL(resp.URL.String()); verifyURL != "" {
+			d.noteRisk("验证页面", 0, verifyURL)
+			return nil, errRiskControl
+		}
+		if isLoginPageURL(resp.URL.String()) {
+			d.noteRisk("登录态失效", 0, "")
+			return nil, errLoginRequired
+		}
 	}
 	if err := resp.RaiseForStatus(); err != nil {
 		return nil, err

@@ -4,7 +4,7 @@ import "net/http"
 
 const (
 	xhsChromeMajor  = "133"
-	xhsSecChUaValue = `"Chromium";v="` + xhsChromeMajor + `", "Not(A:Brand";v="24", "Google Chrome";v="` + xhsChromeMajor + `"`
+	xhsSecChUaValue = `"Not(A:Brand";v="99", "Google Chrome";v="` + xhsChromeMajor + `", "Chromium";v="` + xhsChromeMajor + `"`
 )
 
 // browserHeaders 返回与 Chrome133 TLS/UA 指纹一致的通用浏览器请求头。

@@ -987,7 +987,7 @@ func TestParseInitialStatePrefersUnwatermarkedStream(t *testing.T) {
 
 func TestBrowserHeadersMatchChrome133(t *testing.T) {
 	page := pageHeaders()
-	if got := page.Get("Sec-Ch-Ua"); !strings.Contains(got, `v="133"`) {
+	if got := page.Get("Sec-Ch-Ua"); got != `"Not(A:Brand";v="99", "Google Chrome";v="133", "Chromium";v="133"` {
 		t.Fatalf("Sec-Ch-Ua=%q", got)
 	}
 	if page.Get("Sec-Ch-Ua-Platform") != `"Windows"` || page.Get("Sec-Fetch-Mode") != "navigate" ||

@@ -184,6 +184,18 @@ func (d *Downloader) noteRisk(reason string, retryAfter time.Duration, verifyURL
 	}
 }
 
+// verifyLinkFromURL 在最终落地页是验证码页时直接返回该链接。
+func verifyLinkFromURL(rawURL string) string {
+	u, err := url.Parse(strings.ToLower(rawURL))
+	if err != nil {
+		return ""
+	}
+	if strings.Contains(u.Host+u.Path, "/website-login/captcha") || strings.Contains(u.Host+u.Path, "/website-login/verify") {
+		return rawURL
+	}
+	return ""
+}
+
 // isRiskStatus 判断是否应立即停止重试并进入冷却的状态码。
 func isRiskStatus(code int) bool {
 	return code == http.StatusNotAcceptable || code == http.StatusTooManyRequests || code == 461 || code == 471
@@ -247,6 +259,9 @@ func (d *Downloader) download(ctx context.Context, rawURL, cookie string, force 
 		resolved, err := d.resolveShortLink(ctx, rawURL)
 		if err != nil {
 			if errors.Is(err, errRiskControl) {
+				if msg, blocked := d.riskBlocked(); blocked {
+					return failed(msg)
+				}
 				return failed("触发小红书风控，已暂停请求，请稍后重试或刷新 Cookie")
 			}
 			return failed("请求失败（网络异常或 Cookie/风控问题）")
@@ -272,11 +287,17 @@ func (d *Downloader) download(ctx context.Context, rawURL, cookie string, force 
 	}
 
 	if isRiskStatus(status) {
-		return failed("触发风控拦截或 Cookie 已失效（请在浏览器完成验证或刷新 Cookie 后重试）")
+		if msg, blocked := d.riskBlocked(); blocked {
+			return failed(msg)
+		}
+		return failed(fmt.Sprintf("触发风控拦截（HTTP %d），请在浏览器完成验证或刷新 Cookie 后重试", status))
 	}
 	if detectRiskControl(html, finalURL) {
 		if reason := riskPageReason(html, finalURL); reason != "" {
-			d.noteRisk(reason, 0, "")
+			d.noteRisk(reason, 0, verifyLinkFromURL(finalURL))
+			if msg, blocked := d.riskBlocked(); blocked {
+				return failed(msg)
+			}
 			return failed("触发风控拦截或 Cookie 已失效（请在浏览器完成验证或刷新 Cookie 后重试）")
 		}
 		d.noteRisk("登录态失效", 0, "")
@@ -400,7 +421,11 @@ func (d *Downloader) resolveShortLink(ctx context.Context, rawURL string) (strin
 			finalURL = resp.URL.String()
 		}
 		if isRiskStatus(status) {
-			d.noteRisk(fmt.Sprintf("HTTP %d", status), retryAfter(resp.Header), riskVerifyURL(status, resp.Header))
+			verifyURL := riskVerifyURL(status, resp.Header)
+			if verifyURL == "" {
+				verifyURL = verifyLinkFromURL(finalURL)
+			}
+			d.noteRisk(fmt.Sprintf("HTTP %d", status), retryAfter(resp.Header), verifyURL)
 			_ = resp.Close()
 			return "", errRiskControl
 		}
@@ -450,7 +475,11 @@ func (d *Downloader) fetchPage(ctx context.Context, rawURL, cookie string) ([]by
 			return nil, finalURL, status, readErr
 		}
 		if isRiskStatus(status) {
-			d.noteRisk(fmt.Sprintf("HTTP %d", status), retryAfter(resp.Header), riskVerifyURL(status, resp.Header))
+			verifyURL := riskVerifyURL(status, resp.Header)
+			if verifyURL == "" {
+				verifyURL = verifyLinkFromURL(finalURL)
+			}
+			d.noteRisk(fmt.Sprintf("HTTP %d", status), retryAfter(resp.Header), verifyURL)
 			return body, finalURL, status, nil
 		}
 		if d.canRetry(ctx, attempt) && httpclient.IsTransientStatus(status) {
@@ -737,13 +766,12 @@ func rejectHTML(contentType string) error {
 // 不在此硬编码，避免与 TLS 指纹版本错配；其余浏览器头与 Chrome133 对齐。
 func pageHeaders() http.Header {
 	header := browserHeaders()
-	header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
+	header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
 	header.Set("Sec-Fetch-Dest", "document")
 	header.Set("Sec-Fetch-Mode", "navigate")
 	header.Set("Sec-Fetch-Site", "none")
 	header.Set("Sec-Fetch-User", "?1")
 	header.Set("Upgrade-Insecure-Requests", "1")
-	header.Set("Referer", "https://www.xiaohongshu.com/")
 	return header
 }
 
@@ -811,16 +839,13 @@ func riskPageReason(html, finalURL string) string {
 	return ""
 }
 
-// isLoginPageURL 判断落地页是否被重定向到登录/验证页。
+// isLoginPageURL 判断落地页是否被重定向到登录页。
 func isLoginPageURL(rawURL string) bool {
 	u, err := url.Parse(strings.ToLower(rawURL))
 	if err != nil {
 		return false
 	}
-	hostpath := u.Host + u.Path
-	return strings.Contains(hostpath, "/login") ||
-		strings.Contains(hostpath, "/website-login/captcha") ||
-		strings.Contains(hostpath, "/website-login/verify")
+	return strings.Contains(u.Host+u.Path, "/login")
 }
 
 // detectRiskControl 综合文案与重定向落地页判断是否触发风控或登录墙。
