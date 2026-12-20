@@ -262,8 +262,8 @@ func xhs_rap_compress(data []byte, timestamp_ms int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	writer.Header.ModTime = time.Unix(timestamp_ms/1000, 0)
-	writer.Header.OS = 3
+	writer.ModTime = time.Unix(timestamp_ms/1000, 0)
+	writer.OS = 3
 	if _, err := writer.Write(data); err != nil {
 		return nil, err
 	}
