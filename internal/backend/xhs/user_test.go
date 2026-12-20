@@ -26,6 +26,18 @@ func TestDownloadUserPaginatesAndResumes(t *testing.T) {
 	var srv *httptest.Server
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/sns/web/v1/user_posted", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Sec-Ch-Ua"); !strings.Contains(got, `v="133"`) {
+			t.Errorf("Sec-Ch-Ua=%q", got)
+		}
+		if r.Header.Get("Sec-Fetch-Mode") != "cors" || r.Header.Get("Sec-Fetch-Dest") != "empty" {
+			t.Errorf("fetch headers missing: %v", r.Header)
+		}
+		if r.Header.Get("X-Rap-Param") == "" {
+			t.Error("missing X-Rap-Param")
+		}
+		if ref := r.Header.Get("Referer"); !strings.Contains(ref, "/user/profile/author1") {
+			t.Errorf("referer=%q", ref)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"success": true,
@@ -484,5 +496,47 @@ func TestDownloadUserRefreshesUncheckedCachedHandle(t *testing.T) {
 	rec, found, err := d.History.GetAuthor(key)
 	if err != nil || !found || rec.AuthorHandleVersion < history.AuthorHandleCacheVersion || rec.AuthorHandle != "277410541" {
 		t.Fatalf("author record=%+v found=%v err=%v", rec, found, err)
+	}
+}
+
+func TestDownloadUserStopsWhenLoginRequired(t *testing.T) {
+	oldAPI, oldNote := xhsUserAPIBase, xhsUserNoteBase
+	t.Cleanup(func() {
+		xhsUserAPIBase, xhsUserNoteBase = oldAPI, oldNote
+	})
+
+	var apiHits atomic.Int32
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/user/profile/author1", func(w http.ResponseWriter, r *http.Request) {
+		state := map[string]any{"profile": map[string]any{"userInfo": map[string]any{
+			"nickname": "作者",
+			"redId":    "277410541",
+		}}}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, pageHTML(t, state))
+	})
+	mux.HandleFunc("/api/sns/web/v1/user_posted", func(w http.ResponseWriter, r *http.Request) {
+		apiHits.Add(1)
+		http.Redirect(w, r, "/login?redirectPath=x", http.StatusFound)
+	})
+	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, "<html>login</html>")
+	})
+	srv = newTLSServer(t, mux)
+	defer srv.Close()
+	xhsUserAPIBase = srv.URL
+	xhsUserNoteBase = srv.URL
+
+	d := newTestDownloader(t)
+	d.UserLimit = 1
+	d.UserPageDelay = time.Nanosecond
+	res := d.DownloadUser(context.Background(), "https://www.xiaohongshu.com/user/profile/author1", "a1=abc; web_session=x", false)
+	if res.Status != result.Failed || !strings.Contains(res.Message, "登录态已失效") {
+		t.Fatalf("res=%+v", res)
+	}
+	if apiHits.Load() != 1 {
+		t.Fatalf("login failure must stop further requests: hits=%d", apiHits.Load())
 	}
 }

@@ -4,13 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/tamnd/xiaohongshu-cli/pkg/xhssign"
+	"github.com/backtraxe/downloader-go/internal/xhssign"
 
 	"github.com/backtraxe/downloader-go/internal/cookies"
 	"github.com/backtraxe/downloader-go/internal/history"
@@ -30,8 +32,8 @@ var (
 )
 
 const (
-	defaultXHSUserWorkLimit = 50
-	defaultXHSUserPageDelay = 2 * time.Second
+	defaultXHSUserWorkLimit = 20
+	defaultXHSUserPageDelay = 4 * time.Second
 )
 
 // IsUserProfileURL 判断是否为小红书/RedNote 用户主页。
@@ -134,7 +136,7 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 		if page > 0 && !d.waitUserAPI(ctx) {
 			break
 		}
-		pageData, err := d.fetchUserPosted(ctx, userID, cursor, cookie, profileToken)
+		pageData, err := d.fetchUserPosted(ctx, userID, cursor, cookie, profileToken, rawURL)
 		if err != nil {
 			if errors.Is(err, errRiskControl) {
 				if len(posts) == 0 {
@@ -144,6 +146,17 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL, cookie string, fo
 				res := result.FromCounts(counts)
 				res.Posts = posts
 				res.Message = "触发小红书风控，已暂停请求，请稍后重试或刷新 Cookie"
+				return res
+			}
+			if errors.Is(err, errLoginRequired) {
+				message := "小红书登录态已失效（Cookie 失效或被强制下线），请重新登录后导入新 Cookie"
+				if len(posts) == 0 {
+					return failed(message)
+				}
+				counts.Failed++
+				res := result.FromCounts(counts)
+				res.Posts = posts
+				res.Message = message
 				return res
 			}
 			if len(posts) == 0 {
@@ -370,6 +383,9 @@ func (d *Downloader) waitUserAPI(ctx context.Context) bool {
 	if delay <= 0 {
 		return true
 	}
+	if delay > time.Second {
+		delay += time.Duration(rand.N(int(delay / 2)))
+	}
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
@@ -382,7 +398,7 @@ func (d *Downloader) waitUserAPI(ctx context.Context) bool {
 
 // fetchUserPosted 拉取一页用户作品。user_posted 需要 XYW 签名；签名内容
 // 与请求 URL 使用同一组有序参数，避免 query 编码不一致。
-func (d *Downloader) fetchUserPosted(ctx context.Context, userID, cursor, cookie, profileToken string) (*xhsUserPostedResponse, error) {
+func (d *Downloader) fetchUserPosted(ctx context.Context, userID, cursor, cookie, profileToken, referer string) (*xhsUserPostedResponse, error) {
 	cookieHeader := d.cookieForHost("edith.xiaohongshu.com", cookie)
 	jar, _, err := cookies.ParseMap(cookieHeader)
 	if err != nil {
@@ -402,7 +418,7 @@ func (d *Downloader) fetchUserPosted(ctx context.Context, userID, cursor, cookie
 		params["xsec_token"] = profileToken
 		params["xsec_source"] = "pc_user"
 	}
-	signer := xhssign.New()
+	signer := xhssign.NewForA1(a1)
 	signed := signer.Sign(xhssign.Request{
 		Method:  http.MethodGet,
 		URI:     xhsUserPath,
@@ -410,13 +426,15 @@ func (d *Downloader) fetchUserPosted(ctx context.Context, userID, cursor, cookie
 		A1:      a1,
 		Cookies: jar,
 	})
-	header := http.Header{}
+	header := apiHeaders(referer)
 	for name, value := range signed.Map() {
 		header.Set(name, value)
 	}
-	header.Set("Origin", "https://www.xiaohongshu.com")
-	header.Set("Referer", "https://www.xiaohongshu.com/")
-	header.Set("Accept", "application/json, text/plain, */*")
+	if ts, parseErr := strconv.ParseInt(signed.XT, 10, 64); parseErr == nil {
+		if rap, rapErr := xhs_rap_param("//edith.xiaohongshu.com"+xhsUserPath, ts); rapErr == nil {
+			header.Set("X-Rap-Param", rap)
+		}
+	}
 	content := xhssign.ContentString(http.MethodGet, xhsUserPath, params, "")
 	resp, err := d.HTTP.Get(ctx, httpclient.Request{
 		URL:    strings.TrimRight(xhsUserAPIBase, "/") + content,
@@ -431,12 +449,24 @@ func (d *Downloader) fetchUserPosted(ctx context.Context, userID, cursor, cookie
 		d.noteRisk(fmt.Sprintf("HTTP %d", resp.StatusCode), retryAfter(resp.Header), riskVerifyURL(resp.StatusCode, resp.Header))
 		return nil, errRiskControl
 	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		d.noteRisk("登录态失效", 0, "")
+		return nil, errLoginRequired
+	}
+	if resp.URL != nil && isLoginPageURL(resp.URL.String()) {
+		d.noteRisk("登录态失效", 0, "")
+		return nil, errLoginRequired
+	}
 	if err := resp.RaiseForStatus(); err != nil {
 		return nil, err
 	}
 	var page xhsUserPostedResponse
 	if err := resp.JSON(&page); err != nil {
 		return nil, err
+	}
+	if page.Code == -100 || page.Code == -101 || page.Code == -104 {
+		d.noteRisk("登录态失效", 0, "")
+		return nil, errLoginRequired
 	}
 	if !page.Success && page.Code != 0 {
 		return nil, fmt.Errorf("用户作品接口返回 code=%d msg=%s", page.Code, page.Msg)

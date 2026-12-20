@@ -984,3 +984,43 @@ func TestParseInitialStatePrefersUnwatermarkedStream(t *testing.T) {
 		t.Fatalf("video=%q want unwatermarked stream", note.VideoURL)
 	}
 }
+
+func TestBrowserHeadersMatchChrome133(t *testing.T) {
+	page := pageHeaders()
+	if got := page.Get("Sec-Ch-Ua"); !strings.Contains(got, `v="133"`) {
+		t.Fatalf("Sec-Ch-Ua=%q", got)
+	}
+	if page.Get("Sec-Ch-Ua-Platform") != `"Windows"` || page.Get("Sec-Fetch-Mode") != "navigate" ||
+		page.Get("Sec-Fetch-Dest") != "document" || page.Get("Upgrade-Insecure-Requests") != "1" {
+		t.Fatalf("page headers incomplete: %v", page)
+	}
+	api := apiHeaders("https://www.xiaohongshu.com/user/profile/u1")
+	if api.Get("Sec-Fetch-Mode") != "cors" || api.Get("Sec-Fetch-Dest") != "empty" ||
+		api.Get("Referer") != "https://www.xiaohongshu.com/user/profile/u1" {
+		t.Fatalf("api headers invalid: %v", api)
+	}
+}
+
+func TestDownloadStopsOnLoginRedirect(t *testing.T) {
+	oldHosts := directNoteHosts
+	directNoteHosts = []string{"127.0.0.1"}
+	t.Cleanup(func() { directNoteHosts = oldHosts })
+
+	srv := newTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/explore/note1" {
+			http.Redirect(w, r, "https://www.xiaohongshu.com/login?redirectPath=x", http.StatusFound)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	d := newTestDownloader(t)
+	res := d.Download(context.Background(), srv.URL+"/explore/note1?xsec_token=tok", "a1=abc; web_session=x", false)
+	if res.Status != result.Failed || !strings.Contains(res.Message, "登录态已失效") {
+		t.Fatalf("res=%+v", res)
+	}
+	if msg, blocked := d.riskBlocked(); !blocked || !strings.Contains(msg, "登录态失效") {
+		t.Fatalf("login redirect must stop further requests: blocked=%v msg=%q", blocked, msg)
+	}
+}

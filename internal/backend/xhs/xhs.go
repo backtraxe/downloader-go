@@ -37,8 +37,8 @@ const (
 	pageAttempts = 3
 
 	// pageDelayMin / pageDelayMax 是连续两个笔记页请求之间的随机间隔。
-	pageDelayMin = 2 * time.Second
-	pageDelayMax = 5 * time.Second
+	pageDelayMin = 3 * time.Second
+	pageDelayMax = 8 * time.Second
 
 	// defaultRiskCooldown 是命中风控后的进程内冷却时间。
 	defaultRiskCooldown = 10 * time.Minute
@@ -46,6 +46,9 @@ const (
 
 // errRiskControl 标记命中风控，调用方应停止后续请求。
 var errRiskControl = errors.New("xiaohongshu risk control")
+
+// errLoginRequired 标记登录态已失效／被强制下线。
+var errLoginRequired = errors.New("xiaohongshu login required")
 
 // pageBackoff 是页面请求失败后每次重试前的等待时间。
 var pageBackoff = []time.Duration{300 * time.Millisecond, 600 * time.Millisecond}
@@ -110,11 +113,11 @@ type Downloader struct {
 	DataDir string
 	History *history.Store
 
-	// UserLimit 是单次用户主页批量下载未跳过作品上限；<=0 使用默认 50。
+	// UserLimit 是单次用户主页批量下载未跳过作品上限；<=0 使用默认 20。
 	UserLimit int
-	// UserPageDelay 是用户作品分页间隔；<=0 使用默认 2 秒。
+	// UserPageDelay 是用户作品分页间隔；<=0 使用默认 4 秒。
 	UserPageDelay time.Duration
-	// PageDelayMin/PageDelayMax 是笔记页请求间隔；<=0 使用默认 2–5 秒。
+	// PageDelayMin/PageDelayMax 是笔记页请求间隔；<=0 使用默认 3–8 秒。
 	PageDelayMin time.Duration
 	PageDelayMax time.Duration
 
@@ -274,8 +277,10 @@ func (d *Downloader) download(ctx context.Context, rawURL, cookie string, force 
 	if detectRiskControl(html, finalURL) {
 		if reason := riskPageReason(html, finalURL); reason != "" {
 			d.noteRisk(reason, 0, "")
+			return failed("触发风控拦截或 Cookie 已失效（请在浏览器完成验证或刷新 Cookie 后重试）")
 		}
-		return failed("触发风控拦截或 Cookie 已失效（请在浏览器完成验证或刷新 Cookie 后重试）")
+		d.noteRisk("登录态失效", 0, "")
+		return failed("小红书登录态已失效（Cookie 失效或被强制下线），请重新登录浏览器并导入新 Cookie")
 	}
 	// 缺 token/过期 token 被风控落地（error_code=300031）必须先于
 	// “笔记不存在”判定，否则会把链接问题误报为笔记已删除。
@@ -729,12 +734,15 @@ func rejectHTML(contentType string) error {
 }
 
 // pageHeaders 是笔记页请求头。UA 由注入的 httpclient Profile 提供，
-// 不在此硬编码，避免与 TLS 指纹版本错配。
+// 不在此硬编码，避免与 TLS 指纹版本错配；其余浏览器头与 Chrome133 对齐。
 func pageHeaders() http.Header {
-	header := http.Header{}
+	header := browserHeaders()
 	header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
-	header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-	header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
+	header.Set("Sec-Fetch-Dest", "document")
+	header.Set("Sec-Fetch-Mode", "navigate")
+	header.Set("Sec-Fetch-Site", "none")
+	header.Set("Sec-Fetch-User", "?1")
+	header.Set("Upgrade-Insecure-Requests", "1")
 	header.Set("Referer", "https://www.xiaohongshu.com/")
 	return header
 }
@@ -801,6 +809,18 @@ func riskPageReason(html, finalURL string) string {
 		return "验证页面"
 	}
 	return ""
+}
+
+// isLoginPageURL 判断落地页是否被重定向到登录/验证页。
+func isLoginPageURL(rawURL string) bool {
+	u, err := url.Parse(strings.ToLower(rawURL))
+	if err != nil {
+		return false
+	}
+	hostpath := u.Host + u.Path
+	return strings.Contains(hostpath, "/login") ||
+		strings.Contains(hostpath, "/website-login/captcha") ||
+		strings.Contains(hostpath, "/website-login/verify")
 }
 
 // detectRiskControl 综合文案与重定向落地页判断是否触发风控或登录墙。

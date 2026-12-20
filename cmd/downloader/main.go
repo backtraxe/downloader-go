@@ -88,21 +88,22 @@ func defaultDependencies(dataDir string) dependencies {
 	// 抖音/小红书共享同一历史库，按作品 ID 去重，并保存主页续传游标。
 	historyStore := history.Open(dataDir)
 	// 用户主页批量参数：环境变量可覆盖默认值。
-	userLimit := envInt("DOWNLOADER_USER_LIMIT", 50)
+	douyinUserLimit := envInt("DOWNLOADER_USER_LIMIT", 50)
+	xhsUserLimit := envInt("DOWNLOADER_XHS_USER_LIMIT", 20)
 	douyinPageDelay := envDuration("DOWNLOADER_DOUYIN_USER_PAGE_DELAY", 1500*time.Millisecond)
 	douyinWorkDelay := envDuration("DOWNLOADER_DOUYIN_USER_WORK_DELAY", 500*time.Millisecond)
-	xhsPageDelay := envDuration("DOWNLOADER_XHS_USER_PAGE_DELAY", 2*time.Second)
-	xhsNoteDelayMin := envDuration("DOWNLOADER_XHS_PAGE_DELAY_MIN", 2*time.Second)
-	xhsNoteDelayMax := envDuration("DOWNLOADER_XHS_PAGE_DELAY_MAX", 5*time.Second)
+	xhsPageDelay := envDuration("DOWNLOADER_XHS_USER_PAGE_DELAY", 4*time.Second)
+	xhsNoteDelayMin := envDuration("DOWNLOADER_XHS_PAGE_DELAY_MIN", 3*time.Second)
+	xhsNoteDelayMax := envDuration("DOWNLOADER_XHS_PAGE_DELAY_MAX", 8*time.Second)
 	// 抖音后端的签名 UA 与 secure 客户端的 Chrome133 指纹保持一致。
 	douyinDownloader := &douyin.Downloader{
 		HTTP: secure, DataDir: dataDir, History: historyStore,
-		UserLimit: userLimit, UserPageDelay: douyinPageDelay, UserWorkDelay: douyinWorkDelay,
+		UserLimit: douyinUserLimit, UserPageDelay: douyinPageDelay, UserWorkDelay: douyinWorkDelay,
 	}
 	// 小红书与抖音共用同一 Chrome133 客户端（页面与媒体请求）。
 	xhsDownloader := &xhs.Downloader{
 		HTTP: secure, DataDir: dataDir, History: historyStore,
-		UserLimit: userLimit, UserPageDelay: xhsPageDelay,
+		UserLimit: xhsUserLimit, UserPageDelay: xhsPageDelay,
 		PageDelayMin: xhsNoteDelayMin, PageDelayMax: xhsNoteDelayMax,
 	}
 	// 由后端经 App API 单独解析后注入候选。

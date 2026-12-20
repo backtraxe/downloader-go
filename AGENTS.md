@@ -27,6 +27,7 @@ internal/backend/generic   通用网页抓取（支持注入额外媒体候选�
 internal/backend/coolapk    酷安图文与实况图解析与下载
 internal/backend/ytdlp     yt-dlp 探测与下载
 internal/douyinsign    a_bogus / SM3 / web signature 移植（Apache-2.0）
+internal/xhssign       小红书 web XYW 签名与分设备指纹（Apache-2.0）
 internal/dispatch      路由
 internal/telegram      bot 长轮询、白名单、上传规划、转码
 internal/tgapi         Telegram Bot API multipart 客户端
