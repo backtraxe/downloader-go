@@ -540,16 +540,16 @@ func TestSendSplitsLargeVideo(t *testing.T) {
 	if sent != 2 || len(skipped) != 0 {
 		t.Fatalf("sent=%d skipped=%v", sent, skipped)
 	}
-	if len(rec.albums) != 1 || len(rec.albums[0]) != 2 {
-		t.Fatalf("albums=%v", rec.albums)
+	if len(rec.albums) != 0 {
+		t.Fatalf("split segments must be sent individually, albums=%v", rec.albums)
 	}
-	for i, item := range rec.albums[0] {
-		if item.Type != "video" {
-			t.Fatalf("segment type=%q", item.Type)
-		}
+	if len(rec.singles) != 2 {
+		t.Fatalf("singles=%v want 2", rec.singles)
+	}
+	for i, caption := range rec.singles {
 		want := fmt.Sprintf("分段 %d/2", i+1)
-		if !strings.Contains(item.Caption, want) {
-			t.Fatalf("segment %d caption=%q want %q", i, item.Caption, want)
+		if !strings.Contains(caption, want) || !strings.Contains(caption, "大视频") {
+			t.Fatalf("segment %d caption=%q want %q", i, caption, want)
 		}
 	}
 }

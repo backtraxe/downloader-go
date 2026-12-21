@@ -240,10 +240,9 @@ pkg install yt-dlp ffmpeg libheif-progs
 时长，使用 FFmpeg 流复制切分，保证片段可播放；实际超过 50MiB 的片段会
 自动用更短时长继续细分。
 
-切分片段按相册请求总体积约 49MiB 分组发送；Telegram 限制的是整个
-multipart 请求而非单个文件，因此超过 50MiB 的视频无法放进同一条消息，
-切分只保证上传成功，不会把多片段强塞进一个相册；每个片段的 caption
-会标注 `分段 i/n` 与 `HH:MM:SS-HH:MM:SS` 时间范围，便于按顺序查看。
+切分片段逐个作为独立视频消息发送，确保每个片段都带完整 caption，
+并标注 `分段 i/n` 与 `HH:MM:SS-HH:MM:SS` 时间范围，便于按顺序查看；
+超过 50MiB 的视频无法通过 Bot API 放进同一条消息，因此切分只保证上传成功。
 
 ## HEIC 转码诊断
 

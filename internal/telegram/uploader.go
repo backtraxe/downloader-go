@@ -64,6 +64,7 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 	caption := BuildCaption(post.Site, post.Author, post.AuthorHandle, title)
 
 	var media []FileInfo
+	var splitMedia []FileInfo
 	var documents []string
 	var generated []string
 	defer func() {
@@ -140,7 +141,7 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 						info.SegmentEnd = ranges[i].end
 						info.HasSegmentRange = true
 					}
-					media = append(media, info)
+					splitMedia = append(splitMedia, info)
 				}
 				continue
 			}
@@ -169,6 +170,15 @@ func (u *Uploader) SendWithOptions(ctx context.Context, chatID string, post resu
 			}
 			group = group[n:]
 		}
+	}
+
+	// 切分片段逐个发送，确保每个片段都带有完整说明与分段标注；相册
+	// 对多条媒体只稳定展示一条说明，会导致后续片段看不到文本。
+	for _, file := range splitMedia {
+		if err := u.sendSingle(ctx, chatID, file, captionForFile(file, caption)); err != nil {
+			return sent, skipped, err
+		}
+		sent++
 	}
 
 	for _, path := range documents {
