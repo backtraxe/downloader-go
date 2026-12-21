@@ -27,13 +27,15 @@ type FileRecord struct {
 
 // WorkRecord 是一部作品的历史记录。
 type WorkRecord struct {
-	Key      string `json:"key"`
-	Site     string `json:"site"`
-	WorkID   string `json:"work_id"`
-	AuthorID string `json:"author_id,omitempty"`
-	Author   string `json:"author,omitempty"`
-	Title    string `json:"title,omitempty"`
-	URLHash  string `json:"url_hash,omitempty"`
+	Key          string `json:"key"`
+	Site         string `json:"site"`
+	WorkID       string `json:"work_id"`
+	AuthorID     string `json:"author_id,omitempty"`
+	Author       string `json:"author,omitempty"`
+	AuthorHandle string `json:"author_handle,omitempty"`
+	Title        string `json:"title,omitempty"`
+	CaptionText  string `json:"caption_text,omitempty"`
+	URLHash      string `json:"url_hash,omitempty"`
 
 	Files         map[string]FileRecord `json:"files,omitempty"`
 	LastStatus    string                `json:"last_status,omitempty"`

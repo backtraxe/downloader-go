@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/backtraxe/downloader-go/internal/config"
+	"github.com/backtraxe/downloader-go/internal/httpclient"
 	"github.com/backtraxe/downloader-go/internal/logging"
 	"github.com/backtraxe/downloader-go/internal/progress"
 	"github.com/backtraxe/downloader-go/internal/result"
@@ -35,7 +36,7 @@ const (
 	requestTimeout = 60 * time.Second
 
 	// helpText 是 /start 与 /help 的回复。
-	helpText = "发链接即可：小红书 / 抖音图文或视频 / bilibili / youtube / instagram / x / 任意网页。产物会以相册或视频回传，caption 带 #作者 与平台号标签方便搜索。\n/caption N <链接> 指定每组 caption 位置。\n/force [N] <链接> 强制重下并回传，可选指定 caption 位置。\n/reupload [链接] 重新上传失败产物；带链接只重传该链接，不带链接重传本聊天全部失败记录"
+	helpText = "发链接即可：小红书 / 抖音图文或视频 / bilibili / youtube / instagram / x / 任意网页。产物会以相册或视频回传，caption 带 #作者 与平台号标签方便搜索。\n/caption N <链接> 指定每组 caption 位置。\n/force [N] <链接> 强制重下并回传，可选指定 caption 位置。\n/reupload [链接] 重新上传失败产物；带链接只重传该链接，不带链接重传本聊天全部失败记录\n/resend <链接或路径> 强制重新上传已下载的本地文件（不重新下载）"
 	// noURLText 是消息中没有链接时的回复。
 	noURLText = "没识别到链接，直接发链接（可带分享文案）即可。"
 	// captionUsageText 是非法 /caption 命令的用法提示。
@@ -68,6 +69,7 @@ type Bot struct {
 	DataDir   string
 	Dispatch  func(ctx context.Context, url string, force bool) result.Result
 	Uploader  *Uploader
+	HTTP      *httpclient.Client
 	AfterFunc func(time.Duration, func()) *time.Timer
 
 	failedMu      sync.Mutex
@@ -384,6 +386,13 @@ func (b *Bot) HandleMessage(ctx context.Context, msg tgapi.Message) error {
 			return b.reply(ctx, chatID, reuploadUsageText)
 		}
 		return b.handleReupload(ctx, chatID, links)
+	}
+	if fields := strings.Fields(text); len(fields) > 0 && fields[0] == "/resend" {
+		arg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "/resend"))
+		if arg == "" {
+			return b.reply(ctx, chatID, resendUsageText)
+		}
+		return b.handleResend(ctx, chatID, arg)
 	}
 
 	// 仅识别独立的首字段命令；/forceable 和 /captionable 仍按普通链接消息处理。

@@ -515,7 +515,9 @@ func (d *Downloader) recordHistory(workKey string, aweme *Aweme, awemeID string,
 		rec.WorkID = awemeID
 		rec.AuthorID = aweme.AuthorID
 		rec.Author = aweme.Author
+		rec.AuthorHandle = postAuthorHandle(aweme)
 		rec.Title = resolveBasename(aweme.Desc)
+		rec.CaptionText = strings.ReplaceAll(rec.Title, "#", "$")
 		if rec.Files == nil {
 			rec.Files = make(map[string]history.FileRecord)
 		}

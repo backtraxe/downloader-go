@@ -396,7 +396,9 @@ func (d *Downloader) finishHistory(ctx context.Context, site string, info probeI
 		rec.WorkID = workID
 		rec.AuthorID = info.authorID(site)
 		rec.Author = author
+		rec.AuthorHandle = info.authorHandle(site)
 		rec.Title = title
+		rec.CaptionText = title
 		if rec.Files == nil {
 			rec.Files = make(map[string]history.FileRecord)
 		}

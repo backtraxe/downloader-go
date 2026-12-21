@@ -290,6 +290,10 @@ func runBot(ctx context.Context, dataDir string, dispatchFn func(context.Context
 		Config:   *cfg,
 		DataDir:  dataDir,
 		Dispatch: dispatchFn,
+		HTTP: httpclient.New(httpclient.Options{
+			Profile:  httpclient.Chrome133,
+			Timeouts: httpclient.DefaultTimeouts(),
+		}),
 		Uploader: &telegram.Uploader{API: api, KeepGenerated: os.Getenv("DOWNLOADER_KEEP_TRANSCODES") == "1"},
 	}
 	if err := bot.Run(ctx); err != nil {

@@ -730,7 +730,13 @@ func (d *Downloader) recordHistory(workKey string, note *Note, res result.Result
 		rec.WorkID = note.ID
 		rec.AuthorID = note.AuthorID
 		rec.Author = note.Author
-		rec.Title = resolveBasename(note)
+		rec.AuthorHandle = note.AuthorHandle
+		baseTitle, fromBody := resolveBasenameSource(note)
+		rec.Title = baseTitle
+		rec.CaptionText = baseTitle
+		if fromBody {
+			rec.CaptionText = strings.ReplaceAll(rec.CaptionText, "#", "$")
+		}
 		if rec.Files == nil {
 			rec.Files = make(map[string]history.FileRecord)
 		}
@@ -786,13 +792,8 @@ func mediaHeaders(referer string) http.Header {
 	return header
 }
 
-// resolveBasename 解析目录基名：title → desc（前 30 字）→ tagList → "xhs"。
-func resolveBasename(note *Note) string {
-	base, _ := resolveBasenameSource(note)
-	return base
-}
-
-// resolveBasenameSource 同时报告基名是否来自正文/标签（而非标题）。
+// resolveBasenameSource 解析目录基名：title → desc（前 30 字）→ tagList → "xhs"，
+// 同时报告基名是否来自正文/标签（而非标题）。
 func resolveBasenameSource(note *Note) (string, bool) {
 	if title := strings.TrimSpace(note.Title); title != "" {
 		if cleaned := fsutil.SanitizeFilename(title, "", 0); cleaned != "" {
