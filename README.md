@@ -111,10 +111,11 @@ B 站短链支持 `b23.tv` 与 `bili2233.cn`，会先展开再交由 yt-dlp 处�
 
 - 抖音：`https://www.douyin.com/user/<sec_uid>`
 - 小红书/RedNote：`https://www.xiaohongshu.com/user/profile/<user_id>`
+- Bilibili：`https://space.bilibili.com/<uid>`（也支持 `/video` 路径）
 
 按平台接口返回顺序处理（通常从新到旧）。每次最多处理一定数量未跳过作品：
-抖音默认 50 个，小红书默认 20 个；已命中 `history.json` 的作品只跳过、不
-计入上限。因此下次继续运行会跳过已下载作品，向更早的作品推进，直到主页
+抖音默认 50 个、Bilibili 默认 50 个、小红书默认 20 个；已命中 `history.json`
+的作品只跳过、不计入上限。因此下次继续运行会跳过已下载作品，向更早的作品推进，直到主页
 没有更多内容。作品较多时需要分多次运行。
 
 批量下载带有限速：抖音分页间隔 1.5 秒、作品间隔 0.5 秒；小红书复用笔记
@@ -130,8 +131,11 @@ B 站短链支持 `b23.tv` 与 `bili2233.cn`，会先展开再交由 yt-dlp 处�
 ```bash
 DOWNLOADER_USER_LIMIT=50                         # 抖音每次未跳过作品上限
 DOWNLOADER_XHS_USER_LIMIT=20                     # 小红书每次未跳过作品上限
+DOWNLOADER_BILIBILI_USER_LIMIT=50                # Bilibili 每次未跳过作品上限
 DOWNLOADER_DOUYIN_USER_PAGE_DELAY=1500ms         # 抖音分页间隔
 DOWNLOADER_DOUYIN_USER_WORK_DELAY=500ms          # 抖音作品间隔
+DOWNLOADER_BILIBILI_USER_PAGE_DELAY=1500ms       # Bilibili 主页列表分页间隔
+DOWNLOADER_BILIBILI_USER_WORK_DELAY=500ms        # Bilibili 主页作品间隔
 DOWNLOADER_XHS_USER_PAGE_DELAY=4s                # 小红书分页间隔
 ```
 

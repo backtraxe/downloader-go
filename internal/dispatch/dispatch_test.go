@@ -394,3 +394,23 @@ func TestDispatchDouyinShareUserProfile(t *testing.T) {
 		t.Fatalf("url=%q", gotURL)
 	}
 }
+
+func TestDispatchBilibiliUserProfile(t *testing.T) {
+	var gotURL string
+	var gotForce bool
+	d := &Dispatcher{DataDir: t.TempDir(), Handlers: Handlers{
+		BilibiliUser: func(_ context.Context, url string, force bool) result.Result {
+			gotURL, gotForce = url, force
+			return result.Result{Status: result.Downloaded}
+		},
+		YTDLP: func(context.Context, string, bool) result.Result {
+			t.Fatal("bilibili user profile must not fall through to ytdlp")
+			return result.Result{}
+		},
+	}}
+	raw := "https://space.bilibili.com/3985676/video"
+	res := d.Dispatch(context.Background(), raw, true)
+	if res.Status != result.Downloaded || gotURL != raw || !gotForce {
+		t.Fatalf("res=%+v url=%q force=%v", res, gotURL, gotForce)
+	}
+}

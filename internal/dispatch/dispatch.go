@@ -17,6 +17,7 @@ import (
 
 	"github.com/backtraxe/downloader-go/internal/backend/douyin"
 	"github.com/backtraxe/downloader-go/internal/backend/xhs"
+	"github.com/backtraxe/downloader-go/internal/backend/ytdlp"
 	"github.com/backtraxe/downloader-go/internal/cookies"
 	"github.com/backtraxe/downloader-go/internal/httpclient"
 	"github.com/backtraxe/downloader-go/internal/logging"
@@ -40,14 +41,15 @@ var (
 // 需要 Cookie 的后端接收已转换成请求头格式的 Cookie（name=value; ...）。
 // 任一字段为 nil 表示该后端尚未接入，Dispatch 会返回 failed 而不是 panic。
 type Handlers struct {
-	XHS         func(ctx context.Context, url, cookie string, force bool) result.Result
-	XHSUser     func(ctx context.Context, url, cookie string, force bool) result.Result
-	DouyinNote  func(ctx context.Context, url, cookie string, force bool) result.Result
-	DouyinVideo func(ctx context.Context, url, cookie string, force bool) result.Result
-	DouyinUser  func(ctx context.Context, url, cookie string, force bool) result.Result
-	YTDLP       func(ctx context.Context, url string, force bool) result.Result
-	Coolapk     func(ctx context.Context, url string, force bool) result.Result
-	Generic     func(ctx context.Context, url string, force bool) result.Result
+	XHS          func(ctx context.Context, url, cookie string, force bool) result.Result
+	XHSUser      func(ctx context.Context, url, cookie string, force bool) result.Result
+	DouyinNote   func(ctx context.Context, url, cookie string, force bool) result.Result
+	DouyinVideo  func(ctx context.Context, url, cookie string, force bool) result.Result
+	DouyinUser   func(ctx context.Context, url, cookie string, force bool) result.Result
+	BilibiliUser func(ctx context.Context, url string, force bool) result.Result
+	YTDLP        func(ctx context.Context, url string, force bool) result.Result
+	Coolapk      func(ctx context.Context, url string, force bool) result.Result
+	Generic      func(ctx context.Context, url string, force bool) result.Result
 }
 
 // Dispatcher 按站点把链接分发给 Handlers。
@@ -153,7 +155,16 @@ func (d *Dispatcher) dispatchSite(ctx context.Context, site, rawURL string, forc
 		}
 		return d.Handlers.Coolapk(ctx, rawURL, force)
 
-	case "bilibili", "youtube", "instagram", "twitter":
+	case "bilibili":
+		if ytdlp.IsBilibiliUserProfileURL(rawURL) {
+			if d.Handlers.BilibiliUser == nil {
+				return notWired("Bilibili 用户")
+			}
+			return d.Handlers.BilibiliUser(ctx, rawURL, force)
+		}
+		return d.ytdlp(ctx, rawURL, force)
+
+	case "youtube", "instagram", "twitter":
 		return d.ytdlp(ctx, rawURL, force)
 
 	default:

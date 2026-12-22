@@ -95,6 +95,9 @@ func defaultDependencies(dataDir string) dependencies {
 	xhsPageDelay := envDuration("DOWNLOADER_XHS_USER_PAGE_DELAY", 4*time.Second)
 	xhsNoteDelayMin := envDuration("DOWNLOADER_XHS_PAGE_DELAY_MIN", 3*time.Second)
 	xhsNoteDelayMax := envDuration("DOWNLOADER_XHS_PAGE_DELAY_MAX", 8*time.Second)
+	bilibiliUserLimit := envInt("DOWNLOADER_BILIBILI_USER_LIMIT", 50)
+	bilibiliPageDelay := envDuration("DOWNLOADER_BILIBILI_USER_PAGE_DELAY", 1500*time.Millisecond)
+	bilibiliWorkDelay := envDuration("DOWNLOADER_BILIBILI_USER_WORK_DELAY", 500*time.Millisecond)
 	// 抖音后端的签名 UA 与 secure 客户端的 Chrome133 指纹保持一致。
 	douyinDownloader := &douyin.Downloader{
 		HTTP: secure, DataDir: dataDir, History: historyStore,
@@ -106,20 +109,25 @@ func defaultDependencies(dataDir string) dependencies {
 		UserLimit: xhsUserLimit, UserPageDelay: xhsPageDelay,
 		PageDelayMin: xhsNoteDelayMin, PageDelayMax: xhsNoteDelayMax,
 	}
+	ytdlpDownloader := ytdlp.New(dataDir)
+	ytdlpDownloader.UserLimit = bilibiliUserLimit
+	ytdlpDownloader.UserPageDelay = bilibiliPageDelay
+	ytdlpDownloader.UserWorkDelay = bilibiliWorkDelay
 	// 由后端经 App API 单独解析后注入候选。
 	coolapkDownloader := coolapk.New(dataDir, genericClient)
 	d := &dispatch.Dispatcher{
 		HTTP:    secure,
 		DataDir: dataDir,
 		Handlers: dispatch.Handlers{
-			XHS:         xhsDownloader.Download,
-			XHSUser:     xhsDownloader.DownloadUser,
-			DouyinNote:  douyinDownloader.DownloadNote,
-			DouyinVideo: douyinDownloader.DownloadVideo,
-			DouyinUser:  douyinDownloader.DownloadUser,
-			YTDLP:       ytdlp.New(dataDir).Download,
-			Coolapk:     coolapkDownloader.Download,
-			Generic:     (&generic.Downloader{HTTP: genericClient, DataDir: dataDir}).Download,
+			XHS:          xhsDownloader.Download,
+			XHSUser:      xhsDownloader.DownloadUser,
+			DouyinNote:   douyinDownloader.DownloadNote,
+			DouyinVideo:  douyinDownloader.DownloadVideo,
+			DouyinUser:   douyinDownloader.DownloadUser,
+			BilibiliUser: ytdlpDownloader.DownloadUser,
+			YTDLP:        ytdlpDownloader.Download,
+			Coolapk:      coolapkDownloader.Download,
+			Generic:      (&generic.Downloader{HTTP: genericClient, DataDir: dataDir}).Download,
 		},
 	}
 	return dependencies{

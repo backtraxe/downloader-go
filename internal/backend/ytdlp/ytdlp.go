@@ -37,6 +37,12 @@ type Downloader struct {
 	Run     Runner
 	// History 用于 Bilibili 按 BV 号记录作品；nil 时退回 yt-dlp 文件 mtime 去重。
 	History *history.Store
+
+	// Bilibili 用户主页批量参数；<=0 使用默认值。
+	UserLimit     int
+	UserPageSize  int
+	UserPageDelay time.Duration
+	UserWorkDelay time.Duration
 }
 
 // New 返回使用 PATH 中 yt-dlp 的生产实例。

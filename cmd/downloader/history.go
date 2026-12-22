@@ -91,7 +91,7 @@ func runHistoryCommand(args []string, dataDir string, stdout, stderr io.Writer) 
 		}
 		site := normalizeHistorySite(args[1])
 		if site == "" {
-			fmt.Fprintln(stderr, "site 仅支持 douyin / xiaohongshu（xhs）")
+			fmt.Fprintln(stderr, "site 仅支持 douyin / xiaohongshu（xhs）/ bilibili")
 			return 2
 		}
 		key := history.AuthorKey(site, args[2])
@@ -122,6 +122,8 @@ func normalizeHistorySite(site string) string {
 		return "douyin"
 	case "xhs", "rednote", "xiaohongshu":
 		return "xiaohongshu"
+	case "bilibili":
+		return "bilibili"
 	default:
 		return ""
 	}
