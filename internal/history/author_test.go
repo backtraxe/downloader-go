@@ -118,8 +118,8 @@ func TestExistingWork(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := store.ExistingWork("xiaohongshu:note"); err != nil || ok {
-		t.Fatalf("missing file should not hit: ok=%v err=%v", ok, err)
+	if _, ok, err := store.ExistingWork("xiaohongshu:note"); err != nil || !ok {
+		t.Fatalf("complete history should still hit after file deletion: ok=%v err=%v", ok, err)
 	}
 }
 

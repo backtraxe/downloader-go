@@ -520,12 +520,15 @@ func TestBilibiliHistoryDedupeAndForce(t *testing.T) {
 		t.Fatal(err)
 	}
 	third := d.Download(context.Background(), url, false)
-	if third.Status != "downloaded" || downloadRuns != 2 {
-		t.Fatalf("missing file should redownload: %+v runs=%d", third, downloadRuns)
+	if third.Status != "skipped" || len(third.Posts) != 1 || len(third.Posts[0].Files) != 0 {
+		t.Fatalf("deleted file should still skip without force: %+v", third)
+	}
+	if downloadRuns != 1 {
+		t.Fatalf("deleted file must not redownload without force: runs=%d", downloadRuns)
 	}
 
 	fourth := d.Download(context.Background(), url, true)
-	if fourth.Status != "downloaded" || downloadRuns != 3 {
+	if fourth.Status != "downloaded" || downloadRuns != 2 {
 		t.Fatalf("force should redownload: %+v runs=%d", fourth, downloadRuns)
 	}
 	if !contains(calls[len(calls)-1], "--force-overwrites") {

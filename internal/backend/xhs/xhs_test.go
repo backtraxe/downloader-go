@@ -1024,3 +1024,35 @@ func TestDownloadStopsOnLoginRedirect(t *testing.T) {
 		t.Fatalf("login redirect must stop further requests: blocked=%v msg=%q", blocked, msg)
 	}
 }
+
+func TestDownloadDeletedFileSkipsUntilForce(t *testing.T) {
+	server := newXSHSite(t)
+	d := newTestDownloader(t)
+	d.History = history.Open(d.DataDir)
+	url := server.URL + "/explore/note1?xsec_token=tok"
+
+	first := d.Download(context.Background(), url, "a1=abc", false)
+	if first.Status != result.Downloaded || len(first.Posts) != 1 || len(first.Posts[0].Files) == 0 {
+		t.Fatalf("first=%+v", first)
+	}
+	file := first.Posts[0].Files[0]
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+
+	second := d.Download(context.Background(), url, "a1=abc", false)
+	if second.Status != result.Skipped || len(second.Posts) != 1 || len(second.Posts[0].Files) != 0 {
+		t.Fatalf("deleted file should still skip: %+v", second)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("deleted file must not be re-created without force: %v", err)
+	}
+
+	third := d.Download(context.Background(), url, "a1=abc", true)
+	if third.Status != result.Downloaded || len(third.Posts) != 1 || len(third.Posts[0].Files) == 0 {
+		t.Fatalf("force should redownload: %+v", third)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("force did not restore file: %v", err)
+	}
+}

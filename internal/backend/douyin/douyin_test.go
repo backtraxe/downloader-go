@@ -1025,3 +1025,55 @@ func TestDownloadNoteFetchesDouyinHandleFromUserInfo(t *testing.T) {
 		t.Fatalf("author handle=%q want 984513433", res.Posts[0].AuthorHandle)
 	}
 }
+
+func TestDownloadDeletedFileSkipsUntilForce(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/note/7666381907030529443":
+			detail := map[string]any{
+				"awemeId":    "7666381907030529443",
+				"desc":       "删除后重下测试",
+				"authorInfo": map[string]any{"nickname": "作者甲"},
+				"images": []any{
+					map[string]any{"urlList": []any{srv.URL + "/img1.png"}},
+				},
+			}
+			fmt.Fprint(w, makePaceFHTML(detail))
+		case "/img1.png":
+			writePNG(w)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	d := testDownloader(t)
+	d.History = history.Open(d.DataDir)
+	url := srv.URL + "/note/7666381907030529443"
+
+	first := d.DownloadNote(context.Background(), url, "UIFID=x; ttwid=y", false)
+	if first.Status != result.Downloaded || len(first.Posts) != 1 || len(first.Posts[0].Files) == 0 {
+		t.Fatalf("first=%+v", first)
+	}
+	file := first.Posts[0].Files[0]
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+
+	second := d.DownloadNote(context.Background(), url, "UIFID=x; ttwid=y", false)
+	if second.Status != result.Skipped || len(second.Posts) != 1 || len(second.Posts[0].Files) != 0 {
+		t.Fatalf("deleted file should still skip: %+v", second)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("deleted file must not be re-created without force: %v", err)
+	}
+
+	third := d.DownloadNote(context.Background(), url, "UIFID=x; ttwid=y", true)
+	if third.Status != result.Downloaded || len(third.Posts) != 1 || len(third.Posts[0].Files) == 0 {
+		t.Fatalf("force should redownload: %+v", third)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("force did not restore file: %v", err)
+	}
+}

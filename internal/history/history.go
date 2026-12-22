@@ -121,8 +121,9 @@ func (s *Store) ExistingFile(key, role string) (string, bool, error) {
 	return path, true, nil
 }
 
-// ExistingWork 返回完整且文件齐全的作品；Complete=false（曾部分失败）或
-// 任一文件缺失时不命中，让调用方走正常下载流程补齐。
+// ExistingWork 返回已完整处理过的作品记录（Complete=true）。
+// 只按历史记录判断，不要求本地文件仍存在：文件被删除后仍视为下载过，
+// 只有 -f / /force 强制重下才会重新下载；/resend 另行检查本地文件。
 func (s *Store) ExistingWork(key string) (WorkRecord, bool, error) {
 	rec, found, err := s.Get(key)
 	if err != nil || !found {
@@ -130,15 +131,6 @@ func (s *Store) ExistingWork(key string) (WorkRecord, bool, error) {
 	}
 	if !rec.Complete {
 		return rec, false, nil
-	}
-	for role := range rec.Files {
-		_, ok, err := s.ExistingFile(key, role)
-		if err != nil {
-			return rec, false, err
-		}
-		if !ok {
-			return rec, false, nil
-		}
 	}
 	return rec, true, nil
 }

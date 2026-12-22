@@ -177,6 +177,46 @@ func (d *Downloader) downloadAwemeNote(ctx context.Context, aweme *Aweme, awemeI
 		awemeID = aweme.ID
 	}
 	baseTitle := resolveBasename(aweme.Desc)
+	captionText := strings.ReplaceAll(baseTitle, "#", "$")
+	workKey := history.WorkKey(douyinSite, aweme.AuthorID, awemeID)
+	if !force && d.History != nil && workKey != "" {
+		if rec, ok, err := d.History.ExistingWork(workKey); err == nil && ok {
+			title := rec.Title
+			if title == "" {
+				title = baseTitle
+			}
+			caption := rec.CaptionText
+			if caption == "" {
+				caption = captionText
+			}
+			author := rec.Author
+			if author == "" {
+				author = aweme.Author
+			}
+			authorID := rec.AuthorID
+			if authorID == "" {
+				authorID = aweme.AuthorID
+			}
+			handle := rec.AuthorHandle
+			if handle == "" {
+				handle = postAuthorHandle(aweme)
+			}
+			return result.Result{
+				Status:  result.Skipped,
+				Message: "已下载过",
+				Posts: []result.Post{{
+					Site:         douyinSite,
+					WorkID:       awemeID,
+					AuthorID:     authorID,
+					Author:       author,
+					AuthorHandle: handle,
+					Title:        title,
+					CaptionText:  caption,
+					Status:       result.Skipped,
+				}},
+			}
+		}
+	}
 	title := baseTitle
 	if awemeID != "" {
 		title = baseTitle + "_" + awemeID
@@ -188,7 +228,6 @@ func (d *Downloader) downloadAwemeNote(ctx context.Context, aweme *Aweme, awemeI
 	}
 
 	tasks := buildNoteTasks(aweme, dir)
-	workKey := history.WorkKey(douyinSite, aweme.AuthorID, awemeID)
 	counts, files, records := d.downloadTasks(ctx, tasks, workKey, referer, force)
 
 	res := result.FromCounts(counts)
@@ -254,6 +293,33 @@ func (d *Downloader) downloadVideoAweme(ctx context.Context, aweme *Aweme, aweme
 		return postResult(result.Failed, aweme, "详情中未找到可播放直链", nil)
 	}
 	baseTitle := resolveBasename(aweme.Desc)
+	workKey := history.WorkKey(douyinSite, aweme.AuthorID, awemeID)
+	if !force && d.History != nil && workKey != "" {
+		if rec, ok, err := d.History.ExistingWork(workKey); err == nil && ok {
+			if aweme.ID == "" {
+				aweme.ID = awemeID
+			}
+			post := postResult(result.Skipped, aweme, "已下载过", nil)
+			if len(post.Posts) == 1 {
+				if rec.Title != "" {
+					post.Posts[0].Title = rec.Title
+				}
+				if rec.CaptionText != "" {
+					post.Posts[0].CaptionText = rec.CaptionText
+				}
+				if rec.Author != "" {
+					post.Posts[0].Author = rec.Author
+				}
+				if rec.AuthorID != "" {
+					post.Posts[0].AuthorID = rec.AuthorID
+				}
+				if rec.AuthorHandle != "" {
+					post.Posts[0].AuthorHandle = rec.AuthorHandle
+				}
+			}
+			return post
+		}
+	}
 	safeTitle := baseTitle
 	if awemeID != "" {
 		safeTitle = baseTitle + "_" + awemeID
@@ -266,7 +332,6 @@ func (d *Downloader) downloadVideoAweme(ctx context.Context, aweme *Aweme, aweme
 	}
 	target := filepath.Join(parent, safeTitle+".mp4")
 	header := mediaHeaders("https://www.douyin.com/")
-	workKey := history.WorkKey(douyinSite, aweme.AuthorID, awemeID)
 
 	if !force {
 		if d.History != nil {

@@ -337,6 +337,57 @@ func (d *Downloader) download(ctx context.Context, rawURL, cookie string, force 
 		}
 	}
 
+	baseTitle, fromBody := resolveBasenameSource(note)
+	captionText := baseTitle
+	if fromBody {
+		captionText = strings.ReplaceAll(captionText, "#", "$")
+	}
+	workKey := history.WorkKey(xhsSite, note.AuthorID, note.ID)
+	if !force && d.History != nil && workKey != "" {
+		if rec, ok, err := d.History.ExistingWork(workKey); err == nil && ok {
+			handle := rec.AuthorHandle
+			if handle == "" {
+				handle = note.AuthorHandle
+			}
+			if handle == "" {
+				handle = defaultHandle
+			}
+			if handle == "" {
+				handle = note.AuthorID
+			}
+			author := rec.Author
+			if author == "" {
+				author = note.Author
+			}
+			authorID := rec.AuthorID
+			if authorID == "" {
+				authorID = note.AuthorID
+			}
+			historyTitle := rec.Title
+			if historyTitle == "" {
+				historyTitle = baseTitle
+			}
+			historyCaption := rec.CaptionText
+			if historyCaption == "" {
+				historyCaption = captionText
+			}
+			return result.Result{
+				Status:  result.Skipped,
+				Message: "已下载过",
+				Posts: []result.Post{{
+					Site:         xhsSite,
+					WorkID:       note.ID,
+					AuthorID:     authorID,
+					Author:       author,
+					AuthorHandle: handle,
+					Title:        historyTitle,
+					CaptionText:  historyCaption,
+					Status:       result.Skipped,
+				}},
+			}
+		}
+	}
+
 	if note.AuthorHandle == "" {
 		note.AuthorHandle = defaultHandle
 	}
@@ -360,11 +411,6 @@ func (d *Downloader) download(ctx context.Context, rawURL, cookie string, force 
 			"note", note.ID, "streams", note.videoStreamKeys)
 	}
 
-	baseTitle, fromBody := resolveBasenameSource(note)
-	captionText := baseTitle
-	if fromBody {
-		captionText = strings.ReplaceAll(captionText, "#", "$")
-	}
 	safeTitle := baseTitle
 	if note.ID != "" {
 		safeTitle = baseTitle + "_" + note.ID
@@ -376,7 +422,6 @@ func (d *Downloader) download(ctx context.Context, rawURL, cookie string, force 
 	}
 
 	tasks := buildTasks(note, dir)
-	workKey := history.WorkKey(xhsSite, note.AuthorID, note.ID)
 	counts, files, records := d.downloadTasks(ctx, tasks, workKey, finalURL, force)
 
 	res := result.FromCounts(counts)
