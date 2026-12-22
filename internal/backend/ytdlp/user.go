@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -88,6 +89,8 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL string, force bool
 		return result.Result{Status: result.Failed, Message: "无法从 Bilibili 主页 URL 提取 UID"}
 	}
 	authorKey := history.AuthorKey("bilibili", mid)
+	// cursor 始终是作品列表页的起始偏移（0 起始，页大小即 pageSize），
+	// 中途达到单次上限时回退到本页起点，下次运行靠历史记录跳过已处理项。
 	cursor := 0
 	if d.History != nil {
 		if rec, ok, err := d.History.GetAuthor(authorKey); err == nil && ok && rec.HasMore {
@@ -107,7 +110,8 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL string, force bool
 		if page > 0 && !d.waitUser(ctx, d.userPageDelay()) {
 			break
 		}
-		rawEntries, err := d.fetchUserEntries(ctx, rawURL, cursor, pageSize+1)
+		pageStart := cursor
+		entries, err := d.fetchUserEntries(ctx, rawURL, pageStart, pageSize)
 		if err != nil {
 			if len(posts) == 0 {
 				return result.Result{Status: result.Failed, Message: "获取 Bilibili 用户作品列表失败: " + err.Error()}
@@ -115,19 +119,14 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL string, force bool
 			counts.Failed++
 			break
 		}
-		if len(rawEntries) == 0 {
+		if len(entries) == 0 {
 			d.saveUserCursor(authorKey, mid, "", false)
 			break
-		}
-		moreAfterPage := len(rawEntries) > pageSize
-		entries := rawEntries
-		if moreAfterPage {
-			entries = entries[:pageSize]
 		}
 
 		limitReached := false
 		pageCompleted := true
-		lastIndex := -1
+		lastResolved := -1
 		for index, entry := range entries {
 			if ctx.Err() != nil {
 				pageCompleted = false
@@ -138,7 +137,7 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL string, force bool
 				// 合集等隐藏合集条目不是单个 BV 视频，跳过但不影响游标推进。
 				continue
 			}
-			lastIndex = index
+			lastResolved = index
 			if d.History != nil && !force {
 				if rec, ok, err := d.History.ExistingWork(history.WorkKey("bilibili", "", workID)); err == nil && ok {
 					title := rec.Title
@@ -156,6 +155,8 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL string, force bool
 						Status:       result.Skipped,
 					})
 					counts.Skipped++
+					slog.InfoContext(ctx, "Bilibili 用户作品跳过（历史已下载）",
+						"uid", mid, "work", workID, "processed", processed, "skipped", counts.Skipped)
 					continue
 				}
 			}
@@ -165,9 +166,12 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL string, force bool
 			if res.Status != result.Skipped {
 				processed++
 			}
+			slog.InfoContext(ctx, "Bilibili 用户作品进度",
+				"uid", mid, "work", workID, "status", res.Status,
+				"processed", processed, "skipped", counts.Skipped)
 			if processed >= d.userLimit() {
 				limitReached = true
-				if index < len(entries)-1 || len(entries) == pageSize {
+				if index < len(entries)-1 {
 					pageCompleted = false
 				}
 				break
@@ -180,23 +184,22 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL string, force bool
 		progress.Report(ctx, fmt.Sprintf("Bilibili 用户主页：已处理 %d 个作品，跳过 %d 个", processed, counts.Skipped))
 
 		if limitReached || !pageCompleted {
-			next := cursor + lastIndex + 1
-			if next <= cursor {
-				next = cursor + len(entries)
-			}
-			hasMore := next < cursor+len(entries) || moreAfterPage
-			if !hasMore {
+			nextIndex := lastResolved + 1
+			if nextIndex < len(entries) {
+				// 本页还没有处理完，保留本页起始偏移，下次重取本页并由历史跳过已处理项。
+				d.saveUserCursor(authorKey, mid, strconv.Itoa(pageStart), true)
+			} else if len(entries) < pageSize {
 				d.saveUserCursor(authorKey, mid, "", false)
 			} else {
-				d.saveUserCursor(authorKey, mid, strconv.Itoa(next), true)
+				d.saveUserCursor(authorKey, mid, strconv.Itoa(pageStart+len(entries)), true)
 			}
 			break
 		}
-		if !moreAfterPage {
+		if len(entries) < pageSize {
 			d.saveUserCursor(authorKey, mid, "", false)
 			break
 		}
-		cursor += len(entries)
+		cursor = pageStart + len(entries)
 		d.saveUserCursor(authorKey, mid, strconv.Itoa(cursor), true)
 	}
 
@@ -226,16 +229,36 @@ func (d *Downloader) fetchUserEntries(ctx context.Context, rawURL string, cursor
 	}
 	args = append(args, d.cookieArgs("bilibili")...)
 	args = append(args, rawURL)
-	stdout, stderr, err := d.Run(ctx, args...)
-	if err != nil {
-		if msg := tail(string(stderr), 500); msg != "" {
-			return nil, fmt.Errorf("%w: %s", err, msg)
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 && !d.waitUser(ctx, time.Duration(attempt)*time.Second) {
+			break
 		}
-		return nil, err
+		stdout, stderr, err := d.Run(ctx, args...)
+		if entries, parseErr := parseUserEntries(stdout); parseErr == nil && (err == nil || len(entries) > 0) {
+			return entries, nil
+		}
+		if err != nil {
+			msg := tail(string(stderr), 500)
+			if msg != "" {
+				lastErr = fmt.Errorf("%w: %s", err, msg)
+			} else {
+				lastErr = err
+			}
+			continue
+		}
+		return nil, fmt.Errorf("解析 yt-dlp 主页列表失败")
 	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("获取主页列表被取消")
+	}
+	return nil, lastErr
+}
+
+func parseUserEntries(stdout []byte) ([]userListEntry, error) {
 	var probe userListProbe
 	if err := json.Unmarshal(stdout, &probe); err != nil {
-		return nil, fmt.Errorf("解析 yt-dlp 主页列表失败: %w", err)
+		return nil, err
 	}
 	return probe.Entries, nil
 }

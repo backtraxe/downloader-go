@@ -92,13 +92,17 @@ func TestDownloadUserBilibiliPaginatesAndResumes(t *testing.T) {
 		t.Fatalf("first downloads=%v", downloads)
 	}
 	rec, found, err := d.History.GetAuthor(history.AuthorKey("bilibili", "123456"))
-	if err != nil || !found || !rec.HasMore || rec.Cursor != "1" {
+	if err != nil || !found || !rec.HasMore || rec.Cursor != "0" {
 		t.Fatalf("author cursor=%+v found=%v err=%v", rec, found, err)
 	}
 
 	second := d.DownloadUser(ctx, url, false)
-	if second.Status != result.Downloaded || len(second.Posts) != 1 || second.Posts[0].WorkID != all[1] {
+	if second.Status != result.Downloaded || len(second.Posts) != 2 {
 		t.Fatalf("second=%+v", second)
+	}
+	if second.Posts[0].WorkID != all[0] || second.Posts[0].Status != result.Skipped ||
+		second.Posts[1].WorkID != all[1] || second.Posts[1].Status != result.Downloaded {
+		t.Fatalf("second posts=%+v", second.Posts)
 	}
 	rec, found, err = d.History.GetAuthor(history.AuthorKey("bilibili", "123456"))
 	if err != nil || !found || !rec.HasMore || rec.Cursor != "2" {
