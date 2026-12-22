@@ -156,13 +156,20 @@ func (d *Dispatcher) dispatchSite(ctx context.Context, site, rawURL string, forc
 		return d.Handlers.Coolapk(ctx, rawURL, force)
 
 	case "bilibili":
-		if ytdlp.IsBilibiliUserProfileURL(rawURL) {
+		dispatchUser := func(target string) result.Result {
 			if d.Handlers.BilibiliUser == nil {
 				return notWired("Bilibili 用户")
 			}
-			return d.Handlers.BilibiliUser(ctx, rawURL, force)
+			return d.Handlers.BilibiliUser(ctx, target, force)
 		}
-		return d.ytdlp(ctx, rawURL, force)
+		if ytdlp.IsBilibiliUserProfileURL(rawURL) {
+			return dispatchUser(rawURL)
+		}
+		resolved := urlutil.ResolveShortLinkWithRetry(ctx, d.HTTP, rawURL, shortLinkAttempts, nil)
+		if ytdlp.IsBilibiliUserProfileURL(resolved) {
+			return dispatchUser(resolved)
+		}
+		return d.ytdlpResolved(ctx, resolved, force)
 
 	case "youtube", "instagram", "twitter":
 		return d.ytdlp(ctx, rawURL, force)

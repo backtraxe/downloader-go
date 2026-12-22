@@ -414,3 +414,36 @@ func TestDispatchBilibiliUserProfile(t *testing.T) {
 		t.Fatalf("res=%+v url=%q force=%v", res, gotURL, gotForce)
 	}
 }
+
+func TestDispatchBilibiliShortLinkToUserProfile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host == "b23.tv" {
+			http.Redirect(w, r, "http://space.bilibili.com/1481675?share=1", http.StatusFound)
+			return
+		}
+		w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	var gotURL string
+	d := &Dispatcher{
+		HTTP:    httpclient.New(httpclient.Options{Profile: httpclient.Chrome120, Timeouts: httpclient.DefaultTimeouts(), Proxy: srv.URL}),
+		DataDir: t.TempDir(),
+		Handlers: Handlers{
+			BilibiliUser: func(_ context.Context, url string, _ bool) result.Result {
+				gotURL = url
+				return result.Result{Status: result.Downloaded}
+			},
+			YTDLP: func(context.Context, string, bool) result.Result {
+				t.Fatal("bilibili short profile must route to BilibiliUser")
+				return result.Result{}
+			},
+		},
+	}
+	if got := d.Dispatch(context.Background(), "http://b23.tv/SQ2KDD5", false); got.Status != result.Downloaded {
+		t.Fatalf("%+v", got)
+	}
+	if want := "http://space.bilibili.com/1481675?share=1"; gotURL != want {
+		t.Fatalf("url=%q want %q", gotURL, want)
+	}
+}
