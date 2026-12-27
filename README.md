@@ -91,6 +91,9 @@ dl-go history forget-author <site> <author-id>
 显示为 `真开心啊！$圣诞节`），避免生成额外话题标签；标题、目录名与历史记录
 保持原文不变。
 B 站短链支持 `b23.tv` 与 `bili2233.cn`，会先展开再交由 yt-dlp 处理。
+白名单外的站点会先尝试 yt-dlp，因此 yt-dlp 支持的网站（如 TikTok、Vimeo、
+Twitch 等）也可直接下载；yt-dlp 失败或未找到可下载内容时再回退通用网页抓取，
+兼容图片/图文页面。yt-dlp 站点可按 `cookies/<site>.txt` 约定放置 Cookie。
 发送 `/force <链接>` 可强制重新下载已存在的历史内容并回传，`/force` 后也可换行
 写链接；`/forceable` 等普通文本不会触发强制下载。
 上传失败时发送 `/reupload` 可直接重传本聊天全部失败产物，也可发送
@@ -227,7 +230,7 @@ bot 的 `getUpdates` 失败后会按 5、10、20、40、60 秒逐步退避，成
 
 | 命令 | 用途 | 缺失时 |
 | --- | --- | --- |
-| `yt-dlp` | bilibili / YouTube / Instagram / Twitter 等站点 | 返回 `failed` 并提示安装 |
+| `yt-dlp` | bilibili / YouTube / Instagram / Twitter，以及白名单外站点的首次解析尝试 | 返回 `failed` 并提示安装；白名单外站点会继续回退通用抓取 |
 | `ffmpeg` | 图片转码、大视频时间片切分 | 降级为 document 或跳过 |
 | `heif-convert` | 正确组装 HEIC/HEIF/AVIF 图像及分块图 | 降级为 document，记录转换失败原因 |
 

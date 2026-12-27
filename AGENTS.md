@@ -40,8 +40,8 @@ cmd/downloader
   → dispatch.Dispatcher       按站点路由，并为每个链接开启 [rXXXXXXX] 日志作用域
       ├─ xhs / douyin         Cookie 必需；抖音短链先展开再分流图文/视频
       ├─ coolapk              酷安：复用通用抓取，实况视频经 App API 注入候选
-      ├─ ytdlp                bilibili / youtube / instagram / twitter
-      └─ generic              其余网页
+      ├─ ytdlp                bilibili（含主页批量）/ youtube / instagram / twitter
+      └─ generic              其余网页：先尝试 yt-dlp，失败/无媒体时回退 generic
   → result.Result{Status, Message, Posts}   所有后端统一返回
   → telegram.Bot             消费 Posts，规划上传/转码，经 tgapi 回传
 ```
@@ -51,7 +51,8 @@ cmd/downloader
 - 状态优先级：新增 > 失败 > 已存在 > 被过滤；缺 Cookie、请求失败、解析失败
   必须返回 `failed`。
 - 站点识别集中在 `internal/sites`，路由集中在 `internal/dispatch`；新增站点
-  优先改这两处，不要在入口里加分支。
+  优先改这两处，不要在入口里加分支。白名单外站点在 `dispatch` 中先调用
+  yt-dlp，失败或无媒体再回退 generic；两者都未成功时保留 yt-dlp 的失败结果。
 - 进程启动在 `cmd/downloader/main.go` 依次执行 `termuxenv.ConfigureDefault`、
   `timezone.ConfigureDefault`、`netdns.InstallDefault`，再安装默认 logger。
   `ZONEINFO` 必须先于时区加载完成配置，不要任意调整这段初始化顺序。
@@ -122,6 +123,9 @@ gh release view v0.1.1 --json tagName,isDraft,isPrerelease,assets
 - 酷安 App API 是一个例外：同一 Chrome120 客户端，但请求显式携带 Dalvik
   App UA 与 `X-App-Token` 等专用头（`internal/backend/coolapk`），模拟的是
   安卓客户端而非浏览器。
+- 小红书请求必须保持 Chrome133 UA/TLS、`Sec-Ch-Ua`/`Sec-Fetch-*` 与
+  `x-s-common` 指纹一致；设备指纹按 `a1` 派生。登录失效或风控验证页必须
+  立即停止后续请求并提示刷新 Cookie。
 
 ## 关键约束
 
@@ -150,15 +154,20 @@ gh release view v0.1.1 --json tagName,isDraft,isPrerelease,assets
 - **用户批量下载**：抖音/小红书/Bilibili 主页链接直接接入 run/bot；默认每次
   处理抖音/Bilibili 50 个、小红书 20 个未跳过作品，按平台顺序（通常新到旧）
   分页，保存续传游标，并限速。
-- **Telegram 限制**：文件 ≤50MB、照片 ≤10MB、相册每组 ≤10 项且按相册请求
-  总体积约 49MiB 分组；超限视频按 45MiB 目标切成可播放时间片（片段
-  caption 标注 `分段 i/n` 与时间范围），超限片段继续细分，仍超限则跳过，
-  不能让单条消息失败中断整批。
-- **失败重传**：`/reupload`（可带链接）与 `/force` 复用 bot 进程内的失败产物
-  记录直接重传，不重新下载；记录不持久化，重启后需重发链接。
+- **Telegram 限制**：文件 ≤50MB、照片 ≤10MB、普通相册每组 ≤10 项且按相册
+  请求总体积约 49MiB 分组；超限视频按 45MiB 目标切成可播放时间片，超限片段
+  继续细分，仍超限则跳过。切分片段逐个独立视频发送，每个片段 caption 都带
+  完整说明、`分段 i/n` 与时间范围，不能让单条消息失败中断整批。
+- **失败重传**：`/reupload [链接]` 重传 bot 进程内上传失败产物；`/resend
+  <链接或路径>` 强制重新上传本地已有文件，不重新下载；`/force` 强制重新
+  下载；上传失败记录不持久化，重启后需重发链接。
+- **Caption 约定**：小红书/抖音/Bilibili/YouTube 附带作者平台号标签（数字
+  开头的作者名用 `author_` 前缀、平台号用 `id_` 前缀）；正文（非标题）中的
+  `#` 显示为 `$`，标题/目录名/历史记录保持原文。
 - **凭据保密**：Cookie、`config.json`、`download/` 不提交、不打印 Cookie
   值或 bot token（错误信息也要脱敏）。
-- **许可证**：整体 MIT；`internal/douyinsign/` 保留 Apache-2.0 文件头，
-  根目录维护 `NOTICE`。
+- **许可证**：整体 MIT；`internal/douyinsign/`、`internal/xhssign/` 保留
+  Apache-2.0 文件头与许可文件，`internal/backend/xhs/xrap.go` 保留 MIT 来源
+  声明，根目录维护 `NOTICE`。
 - **行为基线**：与 Python 仓库 commit `1a4f129` 对齐；改变用户可见行为时
   在 README 或设计文档中说明。

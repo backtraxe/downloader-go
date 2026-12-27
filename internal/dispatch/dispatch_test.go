@@ -268,8 +268,56 @@ func TestDispatchKnownAndUnknownSites(t *testing.T) {
 	if got := d.Dispatch(context.Background(), "https://example.com/page", false); got.Status != result.Downloaded {
 		t.Fatalf("%+v", got)
 	}
-	if len(calls) != 1 || calls[0] != "generic" {
-		t.Fatalf("%v", calls)
+	if len(calls) != 1 || calls[0] != "ytdlp" {
+		t.Fatalf("unknown site should try yt-dlp first: %v", calls)
+	}
+}
+
+func TestDispatchUnknownSiteFallsBackToGeneric(t *testing.T) {
+	for _, ytStatus := range []result.Status{result.Failed, result.NoMedia} {
+		t.Run(string(ytStatus), func(t *testing.T) {
+			calls := []string{}
+			d := &Dispatcher{DataDir: t.TempDir(), Handlers: Handlers{
+				YTDLP: func(context.Context, string, bool) result.Result {
+					calls = append(calls, "ytdlp")
+					return result.Result{Status: ytStatus, Message: "yt-dlp 失败"}
+				},
+				Generic: okHandler("generic", &calls),
+			}}
+			res := d.Dispatch(context.Background(), "https://vimeo.com/123", false)
+			if res.Status != result.Downloaded {
+				t.Fatalf("%+v", res)
+			}
+			if len(calls) != 2 || calls[0] != "ytdlp" || calls[1] != "generic" {
+				t.Fatalf("calls=%v", calls)
+			}
+		})
+	}
+}
+
+func TestDispatchUnknownSiteKeepsYTDLPFailureWhenGenericFails(t *testing.T) {
+	d := &Dispatcher{DataDir: t.TempDir(), Handlers: Handlers{
+		YTDLP: func(context.Context, string, bool) result.Result {
+			return result.Result{Status: result.Failed, Message: "yt-dlp 不支持"}
+		},
+		Generic: func(context.Context, string, bool) result.Result {
+			return result.Result{Status: result.NoMedia, Message: "未发现可下载内容"}
+		},
+	}}
+	res := d.Dispatch(context.Background(), "https://example.com/page", false)
+	if res.Status != result.Failed || res.Message != "yt-dlp 不支持" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestDispatchUnknownSiteGenericOnlyWhenYTDLPNil(t *testing.T) {
+	calls := []string{}
+	d := &Dispatcher{DataDir: t.TempDir(), Handlers: Handlers{
+		Generic: okHandler("generic", &calls),
+	}}
+	res := d.Dispatch(context.Background(), "https://example.com/page", false)
+	if res.Status != result.Downloaded || len(calls) != 1 || calls[0] != "generic" {
+		t.Fatalf("res=%+v calls=%v", res, calls)
 	}
 }
 

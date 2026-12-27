@@ -2,8 +2,9 @@
 //
 // 口径沿用 Python 版 core/downloader.py 的 dispatch_url：小红书、抖音走
 // 专用后端（需要 Cookie），bilibili/youtube/instagram/twitter 交给 yt-dlp，
-// 其余站点交给通用网页抓取。抖音短链先展开再判断图文/视频类型，yt-dlp 站点
-// 的短链也先展开再交给后端；短链服务端偶发不返回 302，因此带 3 次重试。
+// 其余站点先尝试 yt-dlp 以覆盖其支持的全部站点，失败或无可下载内容时再
+// 回退通用网页抓取。抖音短链先展开再判断图文/视频类型，yt-dlp 站点的短链
+// 也先展开再交给后端；短链服务端偶发不返回 302，因此带 3 次重试。
 // 后端函数由调用方注入，未接入的后端（如 Task 15/16 完成前的小红书、抖音）
 // 保持 nil，Dispatch 返回明确失败。
 package dispatch
@@ -175,10 +176,37 @@ func (d *Dispatcher) dispatchSite(ctx context.Context, site, rawURL string, forc
 		return d.ytdlp(ctx, rawURL, force)
 
 	default:
+		return d.fallbackGenericOrYTDLP(ctx, rawURL, force)
+	}
+}
+
+// fallbackGenericOrYTDLP 处理白名单外的站点：先尝试 yt-dlp，利用其所有
+// 受支持的网站提取器；yt-dlp 未接入、失败或无媒体时回退通用网页抓取。
+// 若通用抓取也未成功（失败或无媒体），保留 yt-dlp 的失败结果，避免把
+// “站点不受 yt-dlp 支持”误报成通用抓取的空结果；上下文已取消则不再回退。
+func (d *Dispatcher) fallbackGenericOrYTDLP(ctx context.Context, rawURL string, force bool) result.Result {
+	if d.Handlers.YTDLP == nil {
 		if d.Handlers.Generic == nil {
 			return notWired("通用网页")
 		}
 		return d.Handlers.Generic(ctx, rawURL, force)
+	}
+	ytRes := d.Handlers.YTDLP(ctx, rawURL, force)
+	if ytRes.Status != result.Failed && ytRes.Status != result.NoMedia {
+		return ytRes
+	}
+	if ctx.Err() != nil {
+		return ytRes
+	}
+	if d.Handlers.Generic == nil {
+		return ytRes
+	}
+	genRes := d.Handlers.Generic(ctx, rawURL, force)
+	switch genRes.Status {
+	case result.Downloaded, result.Partial, result.Skipped:
+		return genRes
+	default:
+		return ytRes
 	}
 }
 
