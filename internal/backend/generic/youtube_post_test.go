@@ -39,8 +39,7 @@ func TestYouTubePostID(t *testing.T) {
 func TestDownloadYouTubePostImagesAndHistory(t *testing.T) {
 	img := pngBytes(t, 400, 400)
 	var pageRequests, smallRequests, largeRequests, secondRequests atomic.Int64
-	var mux *http.ServeMux
-	mux = http.NewServeMux()
+	mux := http.NewServeMux()
 	postJSON := map[string]any{
 		"contents": map[string]any{
 			"backstagePostRenderer": map[string]any{
