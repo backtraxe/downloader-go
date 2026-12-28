@@ -144,6 +144,10 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL string, force bool
 					if title == "" {
 						title = workID
 					}
+					captionText := rec.CaptionText
+					if captionText == "" {
+						captionText = title
+					}
 					posts = append(posts, result.Post{
 						Site:         "bilibili",
 						WorkID:       workID,
@@ -151,7 +155,7 @@ func (d *Downloader) DownloadUser(ctx context.Context, rawURL string, force bool
 						Author:       rec.Author,
 						AuthorHandle: rec.AuthorHandle,
 						Title:        title,
-						CaptionText:  rec.CaptionText,
+						CaptionText:  captionTextForSite("bilibili", captionText),
 						Status:       result.Skipped,
 					})
 					counts.Skipped++

@@ -17,10 +17,11 @@ import (
 )
 
 var (
-	xhsNoteIDPattern  = regexp.MustCompile(`(?i)/(?:explore|discovery/item|notes)/([0-9a-f]{24})`)
-	douyinIDPattern   = regexp.MustCompile(`/(?:note|video)/(\d+)`)
-	bilibiliBVPattern = regexp.MustCompile(`/video/(BV[0-9A-Za-z]+)`)
-	youtubeIDPattern  = regexp.MustCompile(`(?:youtu\.be/|youtube\.com/(?:shorts/|live/|embed/))([0-9A-Za-z_-]{11})`)
+	xhsNoteIDPattern   = regexp.MustCompile(`(?i)/(?:explore|discovery/item|notes)/([0-9a-f]{24})`)
+	douyinIDPattern    = regexp.MustCompile(`/(?:note|video)/(\d+)`)
+	bilibiliBVPattern  = regexp.MustCompile(`/video/(BV[0-9A-Za-z]+)`)
+	youtubeIDPattern   = regexp.MustCompile(`(?:youtu\.be/|youtube\.com/(?:shorts/|live/|embed/))([0-9A-Za-z_-]{11})`)
+	youtubePostPattern = regexp.MustCompile(`/post/([0-9A-Za-z_-]+)`)
 )
 
 const resendUsageText = "用法：/resend <链接或本地路径>"
@@ -78,10 +79,8 @@ func (b *Bot) resendLink(ctx context.Context, chatID, link string) error {
 	captionText := rec.CaptionText
 	if captionText == "" {
 		captionText = title
-		if site == "douyin" {
-			captionText = strings.ReplaceAll(captionText, "#", "$")
-		}
 	}
+	captionText = strings.ReplaceAll(captionText, "#", "$")
 	post := result.Post{
 		Site:         site,
 		WorkID:       workID,
@@ -161,6 +160,9 @@ func workIDFromURL(rawURL string) (string, string) {
 			}
 		}
 	case "youtube":
+		if match := youtubePostPattern.FindStringSubmatch(rawURL); len(match) > 1 {
+			return site, match[1]
+		}
 		if match := youtubeIDPattern.FindStringSubmatch(rawURL); len(match) > 1 {
 			return site, match[1]
 		}

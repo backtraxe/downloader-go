@@ -221,3 +221,23 @@ func TestPlanGroupsEmpty(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestBuildCaptionConvertsHashesForAllSites(t *testing.T) {
+	cases := []struct {
+		site, author, handle, title, want string
+	}{
+		{"xiaohongshu", "作者", "xhs1", "标题#话题", "#作者 #xhs1 #xiaohongshu\n标题$话题"},
+		{"douyin", "作者", "dy1", "正文#话题", "#作者 #dy1 #douyin\n正文$话题"},
+		{"bilibili", "UP主", "123", "标题#话题", "#UP主 #id_123 #bilibili\n标题$话题"},
+		{"youtube", "频道", "UC1", "视频#标签", "#频道 #UC1 #youtube\n视频$标签"},
+		{"instagram", "user", "", "post#tag", "#user #instagram\npost$tag"},
+		{"twitter", "user", "", "tweet#tag", "#user #twitter\ntweet$tag"},
+		{"tiktok.com", "user", "", "video#tag", "#user #tiktok_com\nvideo$tag"},
+		{"", "", "", "纯文本#标签", "纯文本$标签"},
+	}
+	for _, tc := range cases {
+		if got := BuildCaption(tc.site, tc.author, tc.handle, tc.title); got != tc.want {
+			t.Errorf("site=%q caption=%q want %q", tc.site, got, tc.want)
+		}
+	}
+}

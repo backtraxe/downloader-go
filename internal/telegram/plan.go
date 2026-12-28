@@ -182,6 +182,9 @@ func BuildCaption(site, author, authorHandle, title string) string {
 	if author != "" && (strings.IndexFunc(author, isEmojiRune) >= 0 || allDigits(author)) {
 		lines = append(lines, "作者："+author)
 	}
+	// 所有站点的 caption 内容行统一把 # 显示为 $，避免 Telegram 把正文中
+	// 的话题符号解析成额外标签；标题字段、目录名与历史记录保持原文。
+	title = strings.ReplaceAll(title, "#", "$")
 	if title != "" {
 		lines = append(lines, title)
 	}

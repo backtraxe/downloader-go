@@ -108,6 +108,7 @@ func TestWorkIDFromURL(t *testing.T) {
 		{"https://youtu.be/dQw4w9WgXcQ", "youtube", "dQw4w9WgXcQ"},
 		{"https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube", "dQw4w9WgXcQ"},
 		{"https://www.youtube.com/shorts/dQw4w9WgXcQ", "youtube", "dQw4w9WgXcQ"},
+		{"https://www.youtube.com/post/Ugkxjj8B62jrFenL-KjJfgtIGxbNHhzZVuXN?is=x", "youtube", "Ugkxjj8B62jrFenL-KjJfgtIGxbNHhzZVuXN"},
 	}
 	for _, tc := range cases {
 		site, id := workIDFromURL(tc.url)
@@ -124,4 +125,78 @@ func mkdirAllAndWriteJPEG(t *testing.T, path string) error {
 	}
 	writeTestJPEG(t, path, 10, 10)
 	return nil
+}
+
+func TestResendBilibiliConvertsCaptionHashes(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "download", "bilibili", "UP主", "标题#保留_BV1xx411c7mD", "001.jpg")
+	if err := mkdirAllAndWriteJPEG(t, file); err != nil {
+		t.Fatal(err)
+	}
+	store := history.Open(dir)
+	fileRecord, err := store.NewFileRecord("image:001", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(history.WorkKey("bilibili", "", "BV1xx411c7mD"), func(rec *history.WorkRecord) {
+		rec.Site = "bilibili"
+		rec.WorkID = "BV1xx411c7mD"
+		rec.Author = "UP主"
+		rec.AuthorHandle = "123456"
+		rec.Title = "标题#保留"
+		rec.CaptionText = "标题#保留"
+		rec.Files["image:001"] = fileRecord
+		rec.Complete = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recorder := &fakeTelegram{}
+	bot := newFakeBot(t, recorder, config.Telegram{AllowedUsers: []int64{1}}, func(context.Context, string, bool) result.Result {
+		t.Fatal("resend must not dispatch")
+		return result.Result{}
+	})
+	bot.DataDir = dir
+	if err := bot.HandleMessage(context.Background(), message("10", "private", 1, "/resend https://www.bilibili.com/video/BV1xx411c7mD")); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.singles) != 1 || recorder.singles[0] != "#UP主 #id_123456 #bilibili\n标题$保留" {
+		t.Fatalf("singles=%v replies=%v", recorder.singles, recorder.replies())
+	}
+}
+
+func TestResendConvertsCaptionHashesForAnySite(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "download", "youtube", "频道", "标题#保留_videoid123.mp4")
+	if err := mkdirAllAndWriteJPEG(t, file); err != nil {
+		t.Fatal(err)
+	}
+	store := history.Open(dir)
+	fileRecord, err := store.NewFileRecord("video:001", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(history.WorkKey("youtube", "", "videoid123"), func(rec *history.WorkRecord) {
+		rec.Site = "youtube"
+		rec.WorkID = "videoid123"
+		rec.Author = "频道"
+		rec.AuthorHandle = "UC1"
+		rec.Title = "标题#保留"
+		rec.CaptionText = "标题#保留"
+		rec.Files["video:001"] = fileRecord
+		rec.Complete = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recorder := &fakeTelegram{}
+	bot := newFakeBot(t, recorder, config.Telegram{AllowedUsers: []int64{1}}, func(context.Context, string, bool) result.Result {
+		t.Fatal("resend must not dispatch")
+		return result.Result{}
+	})
+	bot.DataDir = dir
+	if err := bot.HandleMessage(context.Background(), message("10", "private", 1, "/resend https://www.youtube.com/watch?v=videoid123")); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.singles) != 1 || recorder.singles[0] != "#频道 #UC1 #youtube\n标题$保留" {
+		t.Fatalf("singles=%v replies=%v", recorder.singles, recorder.replies())
+	}
 }

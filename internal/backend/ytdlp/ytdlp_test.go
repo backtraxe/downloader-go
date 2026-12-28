@@ -622,3 +622,49 @@ func TestYouTubeHistoryDedupe(t *testing.T) {
 		t.Fatalf("second post=%+v", second.Posts)
 	}
 }
+
+func TestBilibiliCaptionConvertsHashesWhileTitleStaysRaw(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "download", "bilibili", "UP主", "标题#保留_BV1xx411c7mD.mp4")
+	probe := `{"id":"BV1xx411c7mD","title":"标题#保留#话题","uploader":"UP主","uploader_id":"123456","ext":"mp4"}`
+	downloadRuns := 0
+	run := func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		if contains(args, "-J") {
+			return []byte(probe), nil, nil
+		}
+		downloadRuns++
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return nil, nil, err
+		}
+		if err := os.WriteFile(out, []byte("v"), 0o600); err != nil {
+			return nil, nil, err
+		}
+		return []byte(out + "\n"), nil, nil
+	}
+	store := history.Open(dir)
+	d := &Downloader{DataDir: dir, Bin: "yt-dlp", Run: run, History: store}
+	url := "https://www.bilibili.com/video/BV1xx411c7mD"
+
+	first := d.Download(context.Background(), url, false)
+	if first.Status != "downloaded" || len(first.Posts) != 1 {
+		t.Fatalf("first=%+v", first)
+	}
+	if first.Posts[0].Title != "标题#保留#话题" || first.Posts[0].CaptionText != "标题$保留$话题" {
+		t.Fatalf("post=%+v", first.Posts[0])
+	}
+	rec, found, err := store.Get(history.WorkKey("bilibili", "", "BV1xx411c7mD"))
+	if err != nil || !found {
+		t.Fatalf("history=%+v found=%v err=%v", rec, found, err)
+	}
+	if rec.Title != "标题#保留#话题" || rec.CaptionText != "标题$保留$话题" {
+		t.Fatalf("history title=%q caption=%q", rec.Title, rec.CaptionText)
+	}
+
+	second := d.Download(context.Background(), url, false)
+	if second.Status != "skipped" || downloadRuns != 1 {
+		t.Fatalf("second=%+v runs=%d", second, downloadRuns)
+	}
+	if second.Posts[0].Title != "标题#保留#话题" || second.Posts[0].CaptionText != "标题$保留$话题" {
+		t.Fatalf("skipped post=%+v", second.Posts[0])
+	}
+}

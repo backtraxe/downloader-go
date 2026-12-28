@@ -18,10 +18,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/PuerkitoBio/goquery"
 
 	"github.com/backtraxe/downloader-go/internal/fsutil"
+	"github.com/backtraxe/downloader-go/internal/history"
 	"github.com/backtraxe/downloader-go/internal/httpclient"
 	"github.com/backtraxe/downloader-go/internal/media"
 	"github.com/backtraxe/downloader-go/internal/result"
@@ -51,6 +53,8 @@ type CandidateResolver func(ctx context.Context, doc *goquery.Document, rawURL s
 type Downloader struct {
 	HTTP    *httpclient.Client
 	DataDir string
+	// History enables work-ID history for special pages such as YouTube posts.
+	History *history.Store
 	// Resolve lets callers inject extra candidates after the DOM pass.
 	Resolve CandidateResolver
 }
@@ -97,9 +101,75 @@ func (d *Downloader) Download(ctx context.Context, rawURL string, force bool) re
 		author = ExtractAuthor(rawTitle, site)
 	}
 
+	var postMeta *youtubePost
+	if IsYouTubePostURL(rawURL) {
+		if parsed, ok := parseYouTubePost(doc, rawURL); ok {
+			postMeta = &parsed
+		}
+	}
+	captionText := ""
+	authorHandle := ""
+	workID := ""
+	if postMeta != nil {
+		if postMeta.Author != "" {
+			author = postMeta.Author
+		}
+		if postMeta.Title != "" {
+			title = postMeta.Title
+		}
+		captionText = strings.TrimSpace(postMeta.CaptionText)
+		if captionText == "" {
+			captionText = title
+		}
+		captionText = strings.ReplaceAll(captionText, "#", "$")
+		authorHandle = postMeta.AuthorID
+		workID = postMeta.PostID
+	}
+
+	if postMeta != nil && postMeta.PostID != "" && d.History != nil && !force {
+		if rec, ok, err := d.History.ExistingWork(history.WorkKey(site, "", postMeta.PostID)); err == nil && ok {
+			cachedTitle := rec.Title
+			if cachedTitle == "" {
+				cachedTitle = title
+			}
+			cachedCaption := rec.CaptionText
+			if cachedCaption == "" {
+				cachedCaption = captionText
+			}
+			cachedAuthor := rec.Author
+			if cachedAuthor == "" {
+				cachedAuthor = author
+			}
+			cachedHandle := rec.AuthorHandle
+			if cachedHandle == "" {
+				cachedHandle = authorHandle
+			}
+			return result.Result{
+				Status:  result.Skipped,
+				Message: "已下载过: " + cachedTitle,
+				Posts: []result.Post{{
+					Site:         site,
+					WorkID:       postMeta.PostID,
+					AuthorID:     rec.AuthorID,
+					Author:       cachedAuthor,
+					AuthorHandle: cachedHandle,
+					Title:        cachedTitle,
+					CaptionText:  strings.ReplaceAll(cachedCaption, "#", "$"),
+					Status:       result.Skipped,
+				}},
+			}
+		}
+	}
+
 	dirTitle := title
-	if id := fsutil.ExtractURLNumericID(rawURL); id != "" {
-		dirTitle = title + "_" + id
+	suffixID := fsutil.ExtractURLNumericID(rawURL)
+	if postMeta != nil && postMeta.PostID != "" {
+		suffixID = postMeta.PostID
+	} else if id := YouTubePostID(rawURL); id != "" {
+		suffixID = id
+	}
+	if suffixID != "" {
+		dirTitle = title + "_" + suffixID
 	}
 	// 全站统一布局：<dataDir>/download/<site>[/<author>]/<title>。
 	root := filepath.Join(d.DataDir, "download")
@@ -109,7 +179,12 @@ func (d *Downloader) Download(ctx context.Context, rawURL string, force bool) re
 	}
 
 	// 装饰资源在编号前剔除：序号必须连续，不能先按 DOM 顺序编号再过滤。
-	candidates := d.collectCandidates(ctx, doc, rawURL, site)
+	var candidates []Candidate
+	if postMeta != nil && len(postMeta.Images) > 0 {
+		candidates = postMeta.Images
+	} else {
+		candidates = d.collectCandidates(ctx, doc, rawURL, site)
+	}
 	kept := make([]Candidate, 0, len(candidates))
 	filtered := 0
 	for _, candidate := range candidates {
@@ -128,13 +203,71 @@ func (d *Downloader) Download(ctx context.Context, rawURL string, force bool) re
 	counts.Filtered += filtered
 	res := result.FromCounts(counts)
 	res.Posts = []result.Post{{
-		Site:   site,
-		Author: author,
-		Title:  title,
-		Status: res.Status,
-		Files:  files,
+		Site:         site,
+		WorkID:       workID,
+		Author:       author,
+		AuthorHandle: authorHandle,
+		Title:        title,
+		CaptionText:  captionText,
+		Status:       res.Status,
+		Files:        files,
 	}}
+	if postMeta != nil && postMeta.PostID != "" {
+		d.recordPostHistory(site, *postMeta, author, authorHandle, title, captionText, res, files)
+	}
 	return res
+}
+
+// recordPostHistory 为 YouTube 社区帖子记录作品历史，支持重复链接跳过与
+// /resend 重新上传。仅在本次真正写入文件时标记 Complete。
+func (d *Downloader) recordPostHistory(
+	site string,
+	post youtubePost,
+	author, authorHandle, title, captionText string,
+	res result.Result,
+	files []string,
+) {
+	if d.History == nil || post.PostID == "" {
+		return
+	}
+	workKey := history.WorkKey(site, "", post.PostID)
+	if workKey == "" {
+		return
+	}
+	now := time.Now().UTC()
+	err := d.History.Update(workKey, func(rec *history.WorkRecord) {
+		rec.Site = site
+		rec.WorkID = post.PostID
+		rec.AuthorID = post.AuthorID
+		rec.Author = author
+		rec.AuthorHandle = authorHandle
+		rec.Title = title
+		rec.CaptionText = captionText
+		if rec.Files == nil {
+			rec.Files = make(map[string]history.FileRecord)
+		}
+		for index, path := range files {
+			role := fmt.Sprintf("file:%03d", index+1)
+			if record, recordErr := d.History.NewFileRecord(role, path); recordErr == nil {
+				rec.Files[role] = record
+			}
+		}
+		rec.LastStatus = string(res.Status)
+		rec.LastError = ""
+		if res.Status == result.Failed {
+			rec.LastError = res.Message
+		}
+		rec.Attempts++
+		rec.LastAttemptAt = now
+		if res.Status == result.Downloaded || res.Status == result.Partial {
+			rec.LastSuccessAt = now
+		}
+		rec.Complete = res.Status == result.Downloaded
+	})
+	if err != nil {
+		// 历史写入失败不影响本次下载结果。
+		_ = err
+	}
 }
 
 // collectCandidates 组合候选三段管线：DOM 提取 → 外部候选注入 → 酷安

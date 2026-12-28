@@ -87,10 +87,12 @@ dl-go history forget-author <site> <author-id>
 小红书与抖音的 caption 标签行会额外带上作者的小红书号或抖音号，Bilibili
 视频会带上作者 UID，YouTube 会带上频道 ID（如 `#作者 #id_9501abc #xiaohongshu`）；
 数字开头的作者名使用 `author_` 前缀，数字开头的平台号使用 `id_` 前缀（如 `#id_123456`）。
-正文（非标题）中的 `#` 在 caption 中显示为 `$`（如 `真开心啊！#圣诞节`
-显示为 `真开心啊！$圣诞节`），避免生成额外话题标签；标题、目录名与历史记录
-保持原文不变。
+所有站点 caption 内容行中的 `#` 都会显示为 `$`（如 `真开心啊！#圣诞节`
+显示为 `真开心啊！$圣诞节`），避免生成额外话题标签；标题字段、目录名与历史
+记录保持原文不变。
 B 站短链支持 `b23.tv` 与 `bili2233.cn`，会先展开再交由 yt-dlp 处理。
+YouTube 社区帖子（`youtube.com/post/<id>`）会直接解析页面内嵌数据下载图片，
+并记录作者频道与作品历史。
 白名单外的站点会先尝试 yt-dlp，因此 yt-dlp 支持的网站（如 TikTok、Vimeo、
 Twitch 等）也可直接下载；yt-dlp 失败或未找到可下载内容时再回退通用网页抓取，
 兼容图片/图文页面。yt-dlp 站点可按 `cookies/<site>.txt` 约定放置 Cookie。

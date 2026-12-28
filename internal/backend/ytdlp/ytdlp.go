@@ -144,6 +144,16 @@ func isHistorySite(site string) bool {
 	return site == "bilibili" || site == "youtube"
 }
 
+// captionTextForSite 返回 caption 展示的内容文本。Bilibili 的 caption
+// 内容行直接取自标题，其中 # 会变成 Telegram 话题标签，因此统一显示为 $；
+// 目录名、Title 字段与历史记录标题保持原文不变。
+func captionTextForSite(site, text string) string {
+	if site == "bilibili" {
+		return strings.ReplaceAll(text, "#", "$")
+	}
+	return text
+}
+
 // authorID 返回历史记录与 Post 使用的稳定平台作者 ID。
 func (p probeInfo) authorID(site string) string {
 	switch site {
@@ -361,6 +371,10 @@ func (d *Downloader) historyExisting(site string, info probeInfo, author, title 
 	if rec.Author != "" {
 		author = rec.Author
 	}
+	captionText := rec.CaptionText
+	if captionText == "" {
+		captionText = title
+	}
 	return result.Result{
 		Status:  result.Skipped,
 		Message: "已下载过: " + title,
@@ -371,6 +385,7 @@ func (d *Downloader) historyExisting(site string, info probeInfo, author, title 
 			Author:       author,
 			AuthorHandle: info.authorHandle(site),
 			Title:        title,
+			CaptionText:  captionTextForSite(site, captionText),
 			Status:       result.Skipped,
 		}},
 	}, true
@@ -404,7 +419,7 @@ func (d *Downloader) finishHistory(ctx context.Context, site string, info probeI
 		rec.Author = author
 		rec.AuthorHandle = info.authorHandle(site)
 		rec.Title = title
-		rec.CaptionText = title
+		rec.CaptionText = captionTextForSite(site, title)
 		if rec.Files == nil {
 			rec.Files = make(map[string]history.FileRecord)
 		}
@@ -440,6 +455,7 @@ func buildResult(site, author, authorHandle, title string, files []string, start
 				Author:       author,
 				AuthorHandle: authorHandle,
 				Title:        title,
+				CaptionText:  captionTextForSite(site, title),
 				Status:       result.Skipped,
 			}},
 		}
@@ -453,6 +469,7 @@ func buildResult(site, author, authorHandle, title string, files []string, start
 			Author:       author,
 			AuthorHandle: authorHandle,
 			Title:        title,
+			CaptionText:  captionTextForSite(site, title),
 			Status:       result.Downloaded,
 			Files:        files,
 		}},

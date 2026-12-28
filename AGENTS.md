@@ -23,7 +23,7 @@ internal/termuxenv     Termux CA 证书与 ZONEINFO 环境初始化
 internal/timezone      日志时区与 DOWNLOADER_TZ 配置
 internal/backend/xhs       小红书解析与下载
 internal/backend/douyin    抖音图文/视频解析与下载
-internal/backend/generic   通用网页抓取（支持注入额外媒体候选）
+internal/backend/generic   通用网页抓取（支持注入额外媒体候选、YouTube 社区帖子）
 internal/backend/coolapk    酷安图文与实况图解析与下载
 internal/backend/ytdlp     yt-dlp 探测与下载
 internal/douyinsign    a_bogus / SM3 / web signature 移植（Apache-2.0）
@@ -41,6 +41,7 @@ cmd/downloader
       ├─ xhs / douyin         Cookie 必需；抖音短链先展开再分流图文/视频
       ├─ coolapk              酷安：复用通用抓取，实况视频经 App API 注入候选
       ├─ ytdlp                bilibili（含主页批量）/ youtube / instagram / twitter
+      ├─ generic              YouTube 社区帖子 /post/<id>（解析 ytInitialData 图片）
       └─ generic              其余网页：先尝试 yt-dlp，失败/无媒体时回退 generic
   → result.Result{Status, Message, Posts}   所有后端统一返回
   → telegram.Bot             消费 Posts，规划上传/转码，经 tgapi 回传
@@ -162,8 +163,8 @@ gh release view v0.1.1 --json tagName,isDraft,isPrerelease,assets
   <链接或路径>` 强制重新上传本地已有文件，不重新下载；`/force` 强制重新
   下载；上传失败记录不持久化，重启后需重发链接。
 - **Caption 约定**：小红书/抖音/Bilibili/YouTube 附带作者平台号标签（数字
-  开头的作者名用 `author_` 前缀、平台号用 `id_` 前缀）；正文（非标题）中的
-  `#` 显示为 `$`，标题/目录名/历史记录保持原文。
+  开头的作者名用 `author_` 前缀、平台号用 `id_` 前缀）；所有站点 caption
+  内容行中的 `#` 统一显示为 `$`，标题字段/目录名/历史记录保持原文。
 - **凭据保密**：Cookie、`config.json`、`download/` 不提交、不打印 Cookie
   值或 bot token（错误信息也要脱敏）。
 - **许可证**：整体 MIT；`internal/douyinsign/`、`internal/xhssign/` 保留

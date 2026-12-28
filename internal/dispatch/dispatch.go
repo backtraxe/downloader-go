@@ -17,6 +17,7 @@ import (
 	"regexp"
 
 	"github.com/backtraxe/downloader-go/internal/backend/douyin"
+	"github.com/backtraxe/downloader-go/internal/backend/generic"
 	"github.com/backtraxe/downloader-go/internal/backend/xhs"
 	"github.com/backtraxe/downloader-go/internal/backend/ytdlp"
 	"github.com/backtraxe/downloader-go/internal/cookies"
@@ -172,7 +173,18 @@ func (d *Dispatcher) dispatchSite(ctx context.Context, site, rawURL string, forc
 		}
 		return d.ytdlpResolved(ctx, resolved, force)
 
-	case "youtube", "instagram", "twitter":
+	case "youtube":
+		// yt-dlp 不支持 YouTube 社区帖子（/post/），直接交给通用网页后端
+		// 解析页面内嵌的 ytInitialData 图片与作者信息。
+		if generic.IsYouTubePostURL(rawURL) {
+			if d.Handlers.Generic == nil {
+				return notWired("通用网页")
+			}
+			return d.Handlers.Generic(ctx, rawURL, force)
+		}
+		return d.ytdlp(ctx, rawURL, force)
+
+	case "instagram", "twitter":
 		return d.ytdlp(ctx, rawURL, force)
 
 	default:

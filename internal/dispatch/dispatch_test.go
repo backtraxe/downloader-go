@@ -495,3 +495,23 @@ func TestDispatchBilibiliShortLinkToUserProfile(t *testing.T) {
 		t.Fatalf("url=%q want %q", gotURL, want)
 	}
 }
+
+func TestDispatchYouTubePostRoutesToGeneric(t *testing.T) {
+	var gotURL string
+	var gotForce bool
+	d := &Dispatcher{DataDir: t.TempDir(), Handlers: Handlers{
+		Generic: func(_ context.Context, url string, force bool) result.Result {
+			gotURL, gotForce = url, force
+			return result.Result{Status: result.Downloaded}
+		},
+		YTDLP: func(context.Context, string, bool) result.Result {
+			t.Fatal("YouTube post must not route to yt-dlp")
+			return result.Result{}
+		},
+	}}
+	raw := "https://www.youtube.com/post/Ugkxjj8B62jrFenL-KjJfgtIGxbNHhzZVuXN?is=token"
+	res := d.Dispatch(context.Background(), raw, true)
+	if res.Status != result.Downloaded || gotURL != raw || !gotForce {
+		t.Fatalf("res=%+v url=%q force=%v", res, gotURL, gotForce)
+	}
+}

@@ -115,6 +115,7 @@ func defaultDependencies(dataDir string) dependencies {
 	ytdlpDownloader.UserWorkDelay = bilibiliWorkDelay
 	// 由后端经 App API 单独解析后注入候选。
 	coolapkDownloader := coolapk.New(dataDir, genericClient)
+	genericDownloader := &generic.Downloader{HTTP: genericClient, DataDir: dataDir, History: historyStore}
 	d := &dispatch.Dispatcher{
 		HTTP:    secure,
 		DataDir: dataDir,
@@ -127,7 +128,7 @@ func defaultDependencies(dataDir string) dependencies {
 			BilibiliUser: ytdlpDownloader.DownloadUser,
 			YTDLP:        ytdlpDownloader.Download,
 			Coolapk:      coolapkDownloader.Download,
-			Generic:      (&generic.Downloader{HTTP: genericClient, DataDir: dataDir}).Download,
+			Generic:      genericDownloader.Download,
 		},
 	}
 	return dependencies{
